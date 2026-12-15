@@ -1,6 +1,6 @@
 # Frame Booster
 
-Frame Booster is a macOS video interpolation app with a C++ SDK. It inserts intermediate frames using block motion estimation on an Apple Metal GPU. The app and SDK export Matroska (`.mkv`) or MP4 (`.mp4`).
+Frame Booster is a macOS video interpolation app with a C++ SDK. It inserts intermediate frames using coarse-to-fine dense optical flow on an Apple Metal GPU. The app and SDK export Matroska (`.mkv`) or MP4 (`.mp4`).
 
 ## macOS app
 
@@ -25,4 +25,4 @@ sdk/build/frame-booster-cli input.mp4 output.mp4
 
 The CLI accepts an optional insert count from 1 to 8. See [sdk/README.md](sdk/README.md) for the C++ API and additional details.
 
-The SDK matches the output container to the input: MP4 inputs produce `.mp4` output and Matroska inputs produce `.mkv` output, adjusting the destination extension as needed. MP4 output encodes audio as AAC and omits subtitles for compatibility; Matroska copies audio and subtitle streams. GPU work is deliberately serialized to limit resource use, so processing can be slow. The motion estimator is simple and may produce artifacts around fast motion, occlusions, or scene cuts.
+The SDK matches the output container to the input: MP4 inputs produce `.mp4` output and Matroska inputs produce `.mkv` output, adjusting the destination extension as needed. MP4 output encodes audio as AAC and omits subtitles for compatibility; Matroska copies audio and subtitle streams. GPU work is deliberately serialized to limit resource use, so processing can be slow. The motion estimator handles large motion and occlusions with a multi-scale search and consistency checks, but very fast motion, repetitive textures, and thin occluders can still produce artifacts. Scene cuts are detected and held rather than blended. See [sdk/README.md](sdk/README.md#accuracy) for measured accuracy.

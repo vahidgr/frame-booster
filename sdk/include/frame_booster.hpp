@@ -10,6 +10,9 @@ namespace framebooster {
 struct Options {
     // Number of evenly spaced frames to insert between each source pair.
     unsigned inserts = 1;
+    // Block search radius, in blocks, at the coarsest pyramid level. With the
+    // default pyramid depth this covers 2^(levels - 1) times the radius in
+    // full-resolution pixels; see sdk/README.md.
     int search_radius = 12;
     std::string encoder = "libx264";
     std::string quality = "18";
