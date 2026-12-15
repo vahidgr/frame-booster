@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -21,16 +22,30 @@ struct Result {
     double output_fps = 0;
     std::uint64_t input_frames = 0;
     std::uint64_t output_frames = 0;
+    bool cancelled = false;
+};
+
+class CancellationToken {
+public:
+    void cancel() noexcept { cancelled_.store(true, std::memory_order_relaxed); }
+    bool is_cancelled() const noexcept { return cancelled_.load(std::memory_order_relaxed); }
+
+private:
+    std::atomic<bool> cancelled_{false};
 };
 
 using ProgressCallback = std::function<void(std::uint64_t frames_processed,
                                             std::uint64_t estimated_total_frames)>;
 
+// Set cancel() from another thread to stop the operation. A canceled result
+// has cancelled=true; incomplete output is discarded.
+// Output paths ending in .mp4 or .m4v create MP4 files; other paths create MKV.
 // Requires ffmpeg/ffprobe on PATH (or at the paths configured at build time).
 // macOS only: frame interpolation and motion search run on an Apple Metal GPU.
 Result interpolate_video(const std::string& input_path,
                          const std::string& output_path,
                          const Options& options = {},
-                         const ProgressCallback& progress = {});
+                         const ProgressCallback& progress = {},
+                         const CancellationToken* cancellation = nullptr);
 
 } // namespace framebooster

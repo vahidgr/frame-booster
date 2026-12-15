@@ -3,7 +3,7 @@
 #include <stdexcept>
 
 int main(int argc,char** argv) {
-    if(argc<3 || argc>4) { std::cerr<<"Usage: frame-booster-cli INPUT.mkv OUTPUT.mkv [INSERTS]\n"; return 2; }
+    if(argc<3 || argc>4) { std::cerr<<"Usage: frame-booster-cli INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
     try {
         framebooster::Options options; if(argc==4) options.inserts=std::stoul(argv[3]);
         auto r=framebooster::interpolate_video(argv[1],argv[2],options);

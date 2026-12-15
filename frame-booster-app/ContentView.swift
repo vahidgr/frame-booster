@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @State private var inputURL: URL?
+    @State private var runner: FrameBoosterRunner?
     @State private var isProcessing = false
+    @State private var isCancelling = false
     @State private var framesProcessed: UInt64 = 0
     @State private var estimatedTotalFrames: UInt64 = 0
     @State private var statusMessage = "Choose a video to get started."
@@ -16,7 +18,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Frame Booster")
                     .font(.largeTitle.bold())
-                Text("Interpolate a video and export the result as an MKV file.")
+                Text("Interpolate a video and export as MKV or MP4.")
                     .foregroundStyle(.secondary)
             }
 
@@ -43,6 +45,12 @@ struct ContentView: View {
                     } else {
                         ProgressView()
                         Text("Processed \(framesProcessed) frames")
+                    }
+                    HStack {
+                        Text(statusMessage)
+                        Spacer()
+                        Button("Cancel", action: cancelExport)
+                            .disabled(isCancelling)
                     }
                 }
                 .font(.callout)
@@ -77,7 +85,7 @@ struct ContentView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.movie, UTType(filenameExtension: "mkv")].compactMap { $0 }
+        panel.allowedContentTypes = [.movie] + ["mkv", "mp4"].compactMap { UTType(filenameExtension: $0) }
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         inputURL = url
@@ -90,14 +98,15 @@ struct ContentView: View {
 
         let panel = NSSavePanel()
         panel.title = "Export interpolated video"
-        panel.message = "Choose where to save the new Matroska video."
+        panel.message = "Choose where to save the new MKV or MP4 video."
         panel.nameFieldStringValue = "\(inputURL.deletingPathExtension().lastPathComponent)-interpolated.mkv"
-        panel.allowedContentTypes = [UTType(filenameExtension: "mkv")].compactMap { $0 }
+        panel.allowedContentTypes = ["mkv", "mp4"].compactMap { UTType(filenameExtension: $0) }
         panel.isExtensionHidden = false
         panel.canCreateDirectories = true
 
         guard panel.runModal() == .OK, let selectedOutputURL = panel.url else { return }
-        let outputURL = selectedOutputURL.pathExtension.lowercased() == "mkv"
+        let outputExtension = selectedOutputURL.pathExtension.lowercased()
+        let outputURL = outputExtension == "mkv" || outputExtension == "mp4"
             ? selectedOutputURL
             : selectedOutputURL.appendingPathExtension("mkv")
         startExport(inputURL: inputURL, outputURL: outputURL)
@@ -105,6 +114,7 @@ struct ContentView: View {
 
     private func startExport(inputURL: URL, outputURL: URL) {
         isProcessing = true
+        isCancelling = false
         framesProcessed = 0
         estimatedTotalFrames = 0
         statusMessage = "Preparing export…"
@@ -113,19 +123,25 @@ struct ContentView: View {
         let inputAccess = inputURL.startAccessingSecurityScopedResource()
         let outputAccess = outputURL.startAccessingSecurityScopedResource()
 
-        FrameBoosterRunner().processInputPath(
+        let jobRunner = FrameBoosterRunner()
+        runner = jobRunner
+        jobRunner.processInputPath(
             inputURL.path,
             outputPath: outputURL.path,
             progress: { processed, total in
                 framesProcessed = processed
                 estimatedTotalFrames = total
             },
-            completion: { message in
+            completion: { cancelled, message in
                 if inputAccess { inputURL.stopAccessingSecurityScopedResource() }
                 if outputAccess { outputURL.stopAccessingSecurityScopedResource() }
 
                 isProcessing = false
-                if let message {
+                isCancelling = false
+                runner = nil
+                if cancelled {
+                    statusMessage = "Export canceled. No partial file was saved."
+                } else if let message {
                     errorMessage = message
                     statusMessage = "Export failed."
                     showingError = true
@@ -134,6 +150,13 @@ struct ContentView: View {
                 }
             }
         )
+    }
+
+    private func cancelExport() {
+        guard isProcessing, !isCancelling else { return }
+        isCancelling = true
+        statusMessage = "Cancelling…"
+        runner?.cancel()
     }
 }
 

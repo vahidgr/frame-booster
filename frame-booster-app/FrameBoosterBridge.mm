@@ -1,9 +1,25 @@
 #import "FrameBoosterBridge.h"
 #include "frame_booster.hpp"
 #include <exception>
+#include <memory>
 #include "../sdk/src/frame_booster.mm"
 
+@interface FrameBoosterRunner () {
+    std::shared_ptr<framebooster::CancellationToken> _cancellationToken;
+}
+@end
+
 @implementation FrameBoosterRunner
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _cancellationToken = std::make_shared<framebooster::CancellationToken>();
+    return self;
+}
+
+- (void)cancel {
+    _cancellationToken->cancel();
+}
 
 - (void)processInputPath:(NSString *)inputPath
               outputPath:(NSString *)outputPath
@@ -13,6 +29,7 @@
     NSString *output = [outputPath copy];
     FBProgressHandler progressHandler = [progress copy];
     FBCompletionHandler completionHandler = [completion copy];
+    const auto cancellationToken = _cancellationToken;
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         try {
@@ -21,18 +38,18 @@
                     progressHandler(processed, total);
                 });
             };
-            framebooster::interpolate_video(input.UTF8String, output.UTF8String, {}, callback);
+            const auto result = framebooster::interpolate_video(input.UTF8String, output.UTF8String, {}, callback, cancellationToken.get());
             dispatch_async(dispatch_get_main_queue(), ^{
-                completionHandler(nil);
+                completionHandler(result.cancelled, nil);
             });
         } catch (const std::exception& exception) {
             NSString *message = [NSString stringWithUTF8String:exception.what()];
             dispatch_async(dispatch_get_main_queue(), ^{
-                completionHandler(message ?: @"The export failed.");
+                completionHandler(NO, message ?: @"The export failed.");
             });
         } catch (...) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completionHandler(@"The export failed for an unknown reason.");
+                completionHandler(NO, @"The export failed for an unknown reason.");
             });
         }
     });
