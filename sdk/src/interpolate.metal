@@ -505,3 +505,47 @@ kernel void to_rgba(device const float4* src [[buffer(0)]],
     const float3 c = clamp(round(src[i].xyz), float3(0.0f), float3(255.0f));
     out[i] = uchar4(uchar(c.x), uchar(c.y), uchar(c.z), 255);
 }
+
+// Multi-scale harmonic fill. The fill is first solved on a quarter-resolution
+// grid, where each Jacobi step spreads information four times as far, and then
+// refined at full resolution. Downsampling averages colour and disagreement
+// over each 4x4 block; upsampling is nearest-neighbour, and the refinement
+// removes its blockiness.
+struct HarmonicScaleParams {
+    uint fullWidth;
+    uint fullHeight;
+    uint lowWidth;
+    uint lowHeight;
+    float threshold;
+};
+
+kernel void harmonic_downsample(device const float4* full [[buffer(0)]],
+                                device float4* low [[buffer(1)]],
+                                constant HarmonicScaleParams& p [[buffer(2)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.lowWidth || gid.y >= p.lowHeight) return;
+    float3 colour = float3(0.0f);
+    float disagreement = 0.0f;
+    for (uint dy = 0; dy < 4; dy++) {
+        const uint sy = min(gid.y * 4 + dy, p.fullHeight - 1);
+        for (uint dx = 0; dx < 4; dx++) {
+            const uint sx = min(gid.x * 4 + dx, p.fullWidth - 1);
+            const float4 v = full[sy * p.fullWidth + sx];
+            colour += v.xyz;
+            disagreement += v.w;
+        }
+    }
+    low[gid.y * p.lowWidth + gid.x] = float4(colour / 16.0f, disagreement / 16.0f);
+}
+
+kernel void harmonic_upsample(device const float4* low [[buffer(0)]],
+                              device const float4* full [[buffer(1)]],
+                              device float4* out [[buffer(2)]],
+                              constant HarmonicScaleParams& p [[buffer(3)]],
+                              uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.fullWidth || gid.y >= p.fullHeight) return;
+    const uint i = gid.y * p.fullWidth + gid.x;
+    const uint lx = min(gid.x / 4, p.lowWidth - 1);
+    const uint ly = min(gid.y / 4, p.lowHeight - 1);
+    out[i] = float4(low[ly * p.lowWidth + lx].xyz, full[i].w);
+}

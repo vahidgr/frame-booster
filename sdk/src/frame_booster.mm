@@ -483,16 +483,22 @@ namespace {
 // ---------------------------------------------------------------------------
 
 constexpr uint32_t kCanvasWidth = 2560;
+double gProfile[4] = {0, 0, 0, 0};  // prepare, model, unpack, synthesis (seconds)
+inline double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 constexpr uint32_t kCanvasHeight = 1440;
 // Strength of the acceleration correction. 0.5 was the best setting in the
 // benchmark sweep (see sdk/README.md).
 constexpr float kLearnedAccelScale = 0.5f;
 // Warp disagreement, in 8-bit levels, above which a pixel is filled harmonically.
 constexpr float kHarmonicThreshold = 40.0f;
-constexpr unsigned kHarmonicIterations = 400;
+constexpr unsigned kHarmonicIterations = 40;   // full-resolution refinement after the quarter-resolution solve
+constexpr unsigned kLowHarmonicIterations = 120;  // quarter-resolution solve
+constexpr uint32_t kLowWidth = kCanvasWidth / 4;
+constexpr uint32_t kLowHeight = kCanvasHeight / 4;
 
 struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t hasPrev, hasNext; };
 struct HarmonicParams { uint32_t width, height; float threshold; };
+struct HarmonicScale { uint32_t fullWidth, fullHeight, lowWidth, lowHeight; float threshold; };
 
 MLModel* loadLearnedModel() {
     if (!std::strlen(FB_RIFE_MODEL_PATH)) return nil;
@@ -502,7 +508,14 @@ MLModel* loadLearnedModel() {
     NSURL* compiled = [MLModel compileModelAtURL:[NSURL fileURLWithPath:path] error:&error];
     if (!compiled) return nil;
     MLModelConfiguration* configuration = [[MLModelConfiguration alloc] init];
-    configuration.computeUnits = MLComputeUnitsAll;
+    // The GPU alone is about 2x faster than automatic placement for this model (measured; see sdk/README.md).
+    configuration.computeUnits = MLComputeUnitsCPUAndGPU;
+    if (const char* units = std::getenv("FB_COMPUTE_UNITS")) {  // benchmarking switch only
+        const std::string choice = units;
+        if (choice == "gpu") configuration.computeUnits = MLComputeUnitsCPUAndGPU;
+        else if (choice == "cpu") configuration.computeUnits = MLComputeUnitsCPUOnly;
+        else if (choice == "ane") configuration.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+    }
     return [MLModel modelWithContentsOfURL:compiled configuration:configuration error:&error];
 }
 
@@ -535,23 +548,31 @@ MLMultiArray* makeModelInput(const uint8_t* canvas) {
 // Reads a model output array into the flow buffer (float4 per pixel: F0.xy, F1.zw)
 // and the mask buffer, honouring the array's strides and float16 output.
 void unpackModelOutputs(MLMultiArray* flow, MLMultiArray* mask, float* flowOut, float* maskOut) {
+    // Both outputs are planar with contiguous planes in the shipped model (C order). Read them through
+    // typed pointers, converting float16 when needed, and interleave into per-pixel float4 for the GPU.
+    const size_t pixels = size_t(kCanvasWidth) * kCanvasHeight;
     const NSInteger planeStride = flow.strides[1].integerValue;
-    const NSInteger rowStride = flow.strides[2].integerValue;
-    const NSInteger columnStride = flow.strides[3].integerValue;
-    const NSInteger maskRow = mask.strides[2].integerValue;
-    const NSInteger maskColumn = mask.strides[3].integerValue;
-    auto read = [&](MLMultiArray* array, NSInteger index) -> float {
-        return array.dataType == MLMultiArrayDataTypeFloat16
-            ? float(static_cast<const __fp16*>(array.dataPointer)[index])
-            : static_cast<const float*>(array.dataPointer)[index];
-    };
-    for (uint32_t y = 0; y < kCanvasHeight; ++y) {
-        for (uint32_t x = 0; x < kCanvasWidth; ++x) {
-            const size_t i = size_t(y) * kCanvasWidth + x;
-            const NSInteger base = NSInteger(y) * rowStride + NSInteger(x) * columnStride;
-            for (NSInteger c = 0; c < 4; ++c) flowOut[i * 4 + c] = read(flow, c * planeStride + base);
-            maskOut[i] = read(mask, NSInteger(y) * maskRow + NSInteger(x) * maskColumn);
+    const bool flowHalf = flow.dataType == MLMultiArrayDataTypeFloat16;
+    const bool maskHalf = mask.dataType == MLMultiArrayDataTypeFloat16;
+    const bool contiguous = flow.strides[3].integerValue == 1 && flow.strides[2].integerValue == kCanvasWidth &&
+                            planeStride == NSInteger(pixels) && mask.strides[3].integerValue == 1 &&
+                            mask.strides[2].integerValue == kCanvasWidth;
+    if (!contiguous) throw std::runtime_error("Unexpected model output layout");
+    for (size_t c = 0; c < 4; ++c) {
+        float* dst = flowOut + c;
+        if (flowHalf) {
+            const __fp16* src = static_cast<const __fp16*>(flow.dataPointer) + c * pixels;
+            for (size_t i = 0; i < pixels; ++i) dst[i * 4] = float(src[i]);
+        } else {
+            const float* src = static_cast<const float*>(flow.dataPointer) + c * pixels;
+            for (size_t i = 0; i < pixels; ++i) dst[i * 4] = src[i];
         }
+    }
+    if (maskHalf) {
+        const __fp16* src = static_cast<const __fp16*>(mask.dataPointer);
+        for (size_t i = 0; i < pixels; ++i) maskOut[i] = float(src[i]);
+    } else {
+        std::memcpy(maskOut, mask.dataPointer, pixels * sizeof(float));
     }
 }
 
@@ -602,6 +623,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         id<MTLComputePipelineState> synthesisPipeline = pipeline(@"learned_synthesis");
         id<MTLComputePipelineState> harmonicPipeline = pipeline(@"harmonic_step");
         id<MTLComputePipelineState> rgbaPipeline = pipeline(@"to_rgba");
+        id<MTLComputePipelineState> harmonicDownPipeline = pipeline(@"harmonic_downsample");
+        id<MTLComputePipelineState> harmonicUpPipeline = pipeline(@"harmonic_upsample");
         id<MTLCommandQueue> queue = [device newCommandQueue];
 
         const size_t canvasBytes = size_t(kCanvasWidth) * kCanvasHeight * 4;
@@ -612,6 +635,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         id<MTLBuffer> frameA = makeBuffer(canvasBytes), frameB = makeBuffer(canvasBytes);
         id<MTLBuffer> synthesised = makeBuffer(canvasPixels * 16);
         id<MTLBuffer> harmonicEven = makeBuffer(canvasPixels * 16), harmonicOdd = makeBuffer(canvasPixels * 16);
+        const size_t lowPixels = size_t(kLowWidth) * kLowHeight;
+        id<MTLBuffer> lowFixed = makeBuffer(lowPixels * 16), lowEven = makeBuffer(lowPixels * 16), lowOdd = makeBuffer(lowPixels * 16);
         std::vector<id<MTLBuffer>> flows, masks, outputs;
         for (int slot = 0; slot < 3; ++slot) {
             flows.push_back(makeBuffer(canvasPixels * 16));
@@ -620,14 +645,14 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         for (unsigned index = 0; index < opt.inserts; ++index) outputs.push_back(makeBuffer(canvasBytes));
 
         // Three-frame window of canvas RGBA frames and their model inputs.
-        struct Slot { std::vector<uint8_t> rgba; MLMultiArray* planar = nil; };
-        std::vector<Slot> window(3);
+        std::vector<std::vector<uint8_t>> window(3);  // canvas RGBA frames, three-slot ring
         std::vector<uint8_t> decoded(size_t(width) * height * 4);
         auto readInto = [&](size_t index) -> bool {
             if (!readFrame(decoder.stream(), decoded, cancellation)) return false;
-            window[index % 3].rgba.resize(canvasBytes);
-            padToCanvas(decoded.data(), width, height, window[index % 3].rgba.data());
-            window[index % 3].planar = makeModelInput(window[index % 3].rgba.data());
+            const double t0 = nowSeconds();
+            window[index % 3].resize(canvasBytes);
+            padToCanvas(decoded.data(), width, height, window[index % 3].data());
+            gProfile[0] += nowSeconds() - t0;
             return true;
         };
         std::vector<uint8_t> cropped(size_t(width) * height * 4);
@@ -643,22 +668,29 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             result.output_frames++;
         };
         auto writeWindowFrame = [&](size_t index) {
-            std::memcpy([frameA contents], window[index % 3].rgba.data(), canvasBytes);
+            std::memcpy([frameA contents], window[index % 3].data(), canvasBytes);
             writeCanvasFrame(frameA);
         };
 
         // Flow of pair q from frames q and q+1.
         auto computeFlow = [&](size_t q) {
             @autoreleasepool {
-                NSDictionary* features = @{@"img0": window[q % 3].planar, @"img1": window[(q + 1) % 3].planar};
+                const double t0model = nowSeconds();
+                // Planar inputs are rebuilt per pair rather than cached, which saves about 130 MB of RAM.
+                MLMultiArray* img0 = makeModelInput(window[q % 3].data());
+                MLMultiArray* img1 = makeModelInput(window[(q + 1) % 3].data());
+                NSDictionary* features = @{@"img0": img0, @"img1": img1};
                 NSError* error = nil;
                 MLDictionaryFeatureProvider* provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:features error:&error];
                 id<MLFeatureProvider> prediction = [model predictionFromFeatures:provider error:&error];
                 if (!prediction) throw std::runtime_error("The learned model failed to run");
                 MLMultiArray* flow = [prediction featureValueForName:@"flow"].multiArrayValue;
                 MLMultiArray* mask = [prediction featureValueForName:@"mask"].multiArrayValue;
+                const double t1 = nowSeconds();
+                gProfile[1] += t1 - t0model;
                 unpackModelOutputs(flow, mask, static_cast<float*>([flows[q % 3] contents]),
                                    static_cast<float*>([masks[q % 3] contents]));
+                gProfile[2] += nowSeconds() - t1;
             }
         };
 
@@ -668,8 +700,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             writeWindowFrame(p);
             const bool hasPrev = p >= 1;
             const bool hasNext = p + 2 <= flowCount;
-            std::memcpy([frameA contents], window[p % 3].rgba.data(), canvasBytes);
-            std::memcpy([frameB contents], window[(p + 1) % 3].rgba.data(), canvasBytes);
+            std::memcpy([frameA contents], window[p % 3].data(), canvasBytes);
+            std::memcpy([frameB contents], window[(p + 1) % 3].data(), canvasBytes);
             id<MTLCommandBuffer> commandBuffer = [queue commandBuffer];
             id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
             if (!commandBuffer || !encoder) throw std::runtime_error("Could not create a Metal command encoder");
@@ -696,10 +728,36 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBuffer:synthesised offset:0 atIndex:6];
                     [encoder setBytes:&params length:sizeof(params) atIndex:7];
                 });
+                // Harmonic fill: quarter-resolution solve, nearest upsampling, full-resolution refinement.
+                const HarmonicScale scale{kCanvasWidth, kCanvasHeight, kLowWidth, kLowHeight, kHarmonicThreshold};
+                const MTLSize lowGrid = MTLSizeMake(kLowWidth, kLowHeight, 1);
+                const HarmonicParams lowParams{kLowWidth, kLowHeight, kHarmonicThreshold};
+                dispatch(harmonicDownPipeline, lowGrid, [&] {
+                    [encoder setBuffer:synthesised offset:0 atIndex:0];
+                    [encoder setBuffer:lowFixed offset:0 atIndex:1];
+                    [encoder setBytes:&scale length:sizeof(scale) atIndex:2];
+                });
+                id<MTLBuffer> lowSource = lowFixed;
+                for (unsigned iteration = 0; iteration < kLowHarmonicIterations; ++iteration) {
+                    id<MTLBuffer> target = (iteration % 2 == 0) ? lowEven : lowOdd;
+                    dispatch(harmonicPipeline, lowGrid, [&] {
+                        [encoder setBuffer:lowFixed offset:0 atIndex:0];
+                        [encoder setBuffer:lowSource offset:0 atIndex:1];
+                        [encoder setBuffer:target offset:0 atIndex:2];
+                        [encoder setBytes:&lowParams length:sizeof(lowParams) atIndex:3];
+                    });
+                    lowSource = target;
+                }
+                dispatch(harmonicUpPipeline, grid, [&] {
+                    [encoder setBuffer:lowSource offset:0 atIndex:0];
+                    [encoder setBuffer:synthesised offset:0 atIndex:1];
+                    [encoder setBuffer:harmonicEven offset:0 atIndex:2];
+                    [encoder setBytes:&scale length:sizeof(scale) atIndex:3];
+                });
                 const HarmonicParams harmonic{kCanvasWidth, kCanvasHeight, kHarmonicThreshold};
-                id<MTLBuffer> source = synthesised;
+                id<MTLBuffer> source = harmonicEven;
                 for (unsigned iteration = 0; iteration < kHarmonicIterations; ++iteration) {
-                    id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicEven : harmonicOdd;
+                    id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicOdd : harmonicEven;
                     dispatch(harmonicPipeline, grid, [&] {
                         [encoder setBuffer:synthesised offset:0 atIndex:0];
                         [encoder setBuffer:source offset:0 atIndex:1];
@@ -715,7 +773,9 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBytes:&image length:sizeof(image) atIndex:2];
                 });
             }
+            const double tSynth = nowSeconds();
             finishComputeBatch(commandBuffer, encoder, cancellation);
+            gProfile[3] += nowSeconds() - tSynth;
             for (unsigned index = 0; index < opt.inserts; ++index) writeCanvasFrame(outputs[index]);
         };
 
@@ -726,13 +786,17 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         if (progress) progress(1, estimatedFrames);
         size_t last = 0;
         while (true) {
-            checkCancellation(cancellation);
-            if (!readInto(last + 1)) break;
-            last++;
-            result.input_frames++;
-            if (progress) progress(result.input_frames, estimatedFrames);
-            computeFlow(last - 1);
-            if (last >= 2) synthesisePair(last - 2, last);
+            // Drain Objective-C temporaries (Core ML and Metal objects) every frame; without this
+            // pool they accumulate for the whole video and memory grows with its length.
+            @autoreleasepool {
+                checkCancellation(cancellation);
+                if (!readInto(last + 1)) break;
+                last++;
+                result.input_frames++;
+                if (progress) progress(result.input_frames, estimatedFrames);
+                computeFlow(last - 1);
+                if (last >= 2) synthesisePair(last - 2, last);
+            }
         }
         if (last == 0) {
             writeWindowFrame(0);
@@ -744,6 +808,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         if (!decoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video decoding failed");
         if (!encoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video encoding failed");
         checkCancellation(cancellation);
+        if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs model %.2fs unpack %.2fs synthesis %.2fs\n", gProfile[0], gProfile[1], gProfile[2], gProfile[3]);
         std::error_code renameError;
         std::filesystem::rename(temporaryOutput, output, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
