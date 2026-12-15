@@ -415,7 +415,8 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         id<MTLCommandQueue> queue = [device newCommandQueue];
 
         const size_t bytes = size_t(width) * height * 4;
-        constexpr uint32_t block = 8;
+        // Estimate one motion vector per pixel for the finest available flow field.
+        constexpr uint32_t block = 1;
         const uint32_t blocksX = (width + block - 1) / block;
         const uint32_t blocksY = (height + block - 1) / block;
         const size_t flowBytes = size_t(blocksX) * blocksY * sizeof(float) * 2;
@@ -474,14 +475,15 @@ Result interpolate_video(const std::string& input, const std::string& output, co
                 commandEncoder = nil;
                 dispatches = 0;
             };
-            for (uint32_t y = 0; y < blocksY; y += 8) {
-                for (uint32_t x = 0; x < blocksX; x += 8) {
+            constexpr uint32_t tileSize = 64;
+            for (uint32_t y = 0; y < blocksY; y += tileSize) {
+                for (uint32_t x = 0; x < blocksX; x += tileSize) {
                     checkCancellation(cancellation);
                     if (!dispatches) beginBatch();
                     params.baseX = x;
                     params.baseY = y;
                     [commandEncoder setBytes:&params length:sizeof(params) atIndex:3];
-                    const MTLSize grid = MTLSizeMake(std::min(8u, blocksX - x), std::min(8u, blocksY - y), 1);
+                    const MTLSize grid = MTLSizeMake(std::min(tileSize, blocksX - x), std::min(tileSize, blocksY - y), 1);
                     [commandEncoder dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
                     if (++dispatches == 64) finishBatch();
                 }

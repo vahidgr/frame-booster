@@ -3,7 +3,7 @@ using namespace metal;
 
 struct SearchParams { uint width, height; int radius; uint block, baseX, baseY; };
 
-// One thread estimates a translation for one 8x8 block using luminance SAD.
+// One thread estimates a translation for one pixel using luminance difference.
 kernel void estimate_flow(device const uchar4* a [[buffer(0)]],
                           device const uchar4* b [[buffer(1)]],
                           device float2* flow [[buffer(2)]],
@@ -15,8 +15,8 @@ kernel void estimate_flow(device const uchar4* a [[buffer(0)]],
     if (gid.x >= blocksX || gid.y >= blocksY) return;
     int ox = int(gid.x * p.block), oy = int(gid.y * p.block);
     float best = INFINITY; int bestX = 0, bestY = 0;
-    for (int dy = -p.radius; dy <= p.radius; dy += 2) {
-        for (int dx = -p.radius; dx <= p.radius; dx += 2) {
+    for (int dy = -p.radius; dy <= p.radius; dy++) {
+        for (int dx = -p.radius; dx <= p.radius; dx++) {
             float cost = 0; uint n = 0;
             for (uint y = 0; y < p.block; y += 2) for (uint x = 0; x < p.block; x += 2) {
                 int ax = ox + int(x), ay = oy + int(y);
