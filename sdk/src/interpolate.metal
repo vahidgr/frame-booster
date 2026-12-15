@@ -419,3 +419,89 @@ kernel void make_middle(device const uchar4* a [[buffer(0)]],
                     uchar(clamp(round(colour.g), 0.0f, 255.0f)),
                     uchar(clamp(round(colour.b), 0.0f, 255.0f)), 255);
 }
+
+// Learned synthesis (RIFE flows). The flow fields are the bidirectional
+// middle-to-frame displacements predicted at t = 0.5: xy = middle -> frame A,
+// zw = middle -> frame B. For another time t they scale linearly. The
+// acceleration term, from the neighbouring pairs' flows, corrects the straight
+// line assumption. Output: blended colour (0..255) and warp disagreement in w.
+struct LearnedParams {
+    uint width;
+    uint height;
+    float t;
+    float accelScale;
+    uint hasPrev;
+    uint hasNext;
+};
+
+kernel void learned_synthesis(device const uchar4* a [[buffer(0)]],
+                              device const uchar4* b [[buffer(1)]],
+                              device const float4* flow [[buffer(2)]],
+                              device const float4* prevFlow [[buffer(3)]],
+                              device const float4* nextFlow [[buffer(4)]],
+                              device const float* mask [[buffer(5)]],
+                              device float4* mid [[buffer(6)]],
+                              constant LearnedParams& p [[buffer(7)]],
+                              uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.width || gid.y >= p.height) return;
+    const uint i = gid.y * p.width + gid.x;
+    float2 acceleration = float2(0.0f);
+    if (p.hasPrev != 0 && p.hasNext != 0) {
+        acceleration = prevFlow[i].xy - nextFlow[i].xy;
+    }
+    // Quadratic motion: displacement corrections are a (t - t^2) / 2 at time t.
+    const float2 correction = p.accelScale * acceleration * (p.t - p.t * p.t) * 0.5f;
+    const float2 fromA = 2.0f * p.t * flow[i].xy + correction;
+    const float2 fromB = 2.0f * (1.0f - p.t) * flow[i].zw + correction;
+    const float2 x = float2(gid);
+    const float3 warpA = sampleRGB(a, x + fromA, p.width, p.height);
+    const float3 warpB = sampleRGB(b, x + fromB, p.width, p.height);
+    const float m = mask[i];
+    const float3 colour = m * warpA + (1.0f - m) * warpB;
+    const float disagreement = (fabs(warpA.x - warpB.x) + fabs(warpA.y - warpB.y) + fabs(warpA.z - warpB.z)) / 3.0f;
+    mid[i] = float4(colour, disagreement);
+}
+
+// One Jacobi step of Laplace's equation. Pixels whose warp disagreement is at
+// or below the threshold stay fixed at their synthesised colour. The others
+// take the mean of their four neighbours, so occluded holes are filled from the
+// visible boundary.
+struct HarmonicParams {
+    uint width;
+    uint height;
+    float threshold;
+};
+
+kernel void harmonic_step(device const float4* synthesised [[buffer(0)]],
+                          device const float4* current [[buffer(1)]],
+                          device float4* next [[buffer(2)]],
+                          constant HarmonicParams& p [[buffer(3)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.width || gid.y >= p.height) return;
+    const int w = int(p.width);
+    const int h = int(p.height);
+    const int x = int(gid.x);
+    const int y = int(gid.y);
+    const uint i = gid.y * p.width + gid.x;
+    const float4 known = synthesised[i];
+    if (known.w <= p.threshold) {
+        next[i] = float4(known.xyz, known.w);
+        return;
+    }
+    const float4 left = current[y * w + clampInt(x - 1, 0, w - 1)];
+    const float4 right = current[y * w + clampInt(x + 1, 0, w - 1)];
+    const float4 up = current[clampInt(y - 1, 0, h - 1) * w + x];
+    const float4 down = current[clampInt(y + 1, 0, h - 1) * w + x];
+    next[i] = float4(0.25f * (left.xyz + right.xyz + up.xyz + down.xyz), known.w);
+}
+
+// Converts the filled colour to 8-bit RGBA.
+kernel void to_rgba(device const float4* src [[buffer(0)]],
+                    device uchar4* out [[buffer(1)]],
+                    constant ImageParams& p [[buffer(2)]],
+                    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.width || gid.y >= p.height) return;
+    const uint i = gid.y * p.width + gid.x;
+    const float3 c = clamp(round(src[i].xyz), float3(0.0f), float3(255.0f));
+    out[i] = uchar4(uchar(c.x), uchar(c.y), uchar(c.z), 255);
+}

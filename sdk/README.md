@@ -1,10 +1,12 @@
 # Frame Booster C++ SDK
 
-Frame Booster inserts intermediate frames using coarse-to-fine dense optical flow and bidirectional pixel warping on an Apple Metal GPU. FFmpeg reads common video formats, including MP4. The SDK writes MP4 for MP4 inputs and Matroska for Matroska inputs, adjusting the destination extension to match.
+Frame Booster inserts intermediate frames on an Apple Metal and Core ML pipeline. By default it uses a learned model (RIFE v4, MIT). FFmpeg reads and writes the containers: the SDK writes MP4 for MP4 inputs and Matroska for Matroska inputs, adjusting the destination extension to match.
 
 ## macOS app
 
 Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. The app lets you choose an input video, shows frame progress and errors, prompts for an `.mkv` or `.mp4` destination, and can cancel an export. Install FFmpeg with `brew install ffmpeg`; the app searches the standard Homebrew locations and `PATH`.
+
+The app does not yet bundle the learned model. Without it, the app uses the classical pipeline. See *Model* below.
 
 ## Build (macOS)
 
@@ -22,35 +24,59 @@ cmake --build sdk/build
 ```sh
 sdk/build/frame-booster-cli input.mp4 output.mp4
 sdk/build/frame-booster-cli input.mkv output.mkv 2
+sdk/build/frame-booster-cli --classical input.mkv output.mkv
 ```
 
-The optional number is the count of frames inserted between each source pair (1–8). The default doubles the frame rate.
+The optional number is the count of frames inserted between each source pair (1–8). The default doubles the frame rate. `--classical` selects the Metal-only pipeline. The CLI prints which pipeline ran.
 
-## How the frames are made
+The learned pipeline needs an input no larger than 2560×1440. Smaller inputs are padded to that canvas and cropped back. Larger inputs run the classical pipeline. Output dimensions must be even, because the H.264 encoder requires it.
 
-Each pair of source frames is processed as follows:
+GPU work is serialized, and concurrent calls through the SDK are serialized too. The progress callback receives the number of input frames processed and an estimated total. Pass a `CancellationToken` to `interpolate_video` and call `cancel()` from another thread to stop the operation. A canceled operation sets `Result.cancelled` and discards its temporary output.
 
-1. **Luma pyramid.** Each frame is reduced to a luma pyramid with a centred [1 3 3 1] filter. Pyramid levels stop once the shorter side would fall below 64 pixels, so a 2560×1440 frame has five levels.
-2. **Coarse block search.** At each level, 8×8 blocks are matched in both directions. The coarsest level searches the full `search_radius` (default 12 blocks at that scale), which covers about ±192 pixels at 1440p. Finer levels search a small window around the flow inherited from the coarser level.
-3. **Dense refinement.** The block vectors seed a per-pixel Lucas-Kanade solve, which runs a few iterations at each level. Gradients are symmetric, which removes first-order bias. The result is one sub-pixel vector per pixel in each direction.
-4. **Reliability.** Forward and backward flows are checked against each other (cycle error), and each match is checked photometrically against its source pixel. Where either test fails, the pixel is occluded or unreliable.
-5. **Synthesis.** Each intermediate frame is built by sampling both source frames along their flows and blending them by temporal distance and by consistency. An occluded side gives way to the side that is visible.
-6. **Scene cuts.** If the block matches in both directions are poor on average, the pair is treated as a cut. Its intermediate frames repeat the nearer source frame rather than blending two unrelated images.
+For MP4 input, the SDK encodes audio as AAC and omits subtitles. Matroska input produces Matroska output and copies audio and subtitle streams.
 
-Motion beyond the coarse search range, very repetitive textures, and occlusions that are thin relative to the pixel grid can still produce artifacts. Measured accuracy is described in [Accuracy](#accuracy).
+## Learned pipeline
+
+1. **Flow.** The RIFE v4 IFNet (Core ML, FP16) predicts the bidirectional flows from the middle frame to each source frame, plus a blending mask. Its pyramid scales are 8, 4, 2, which suit 1440p. The model is 4.6 MB.
+2. **Acceleration.** Each pair's flow comes with the flows of its neighbours. The estimated acceleration `a = F[k-1] − F[k+1]` corrects the straight-line assumption by `0.5 · a · (t − t²)/2`. This is the quadratic-motion correction, at half strength.
+3. **Synthesis.** Both frames are warped along their flows, scaled to the requested time `t`. The learned mask blends them.
+4. **Harmonic fill.** Pixels whose two warps disagree by more than 40 levels are treated as occluded. They are filled by 400 Jacobi iterations of Laplace's equation, from the reliable boundary.
+
+## Classical pipeline
+
+Used with `--classical`, and as the fallback. It builds a centred luma pyramid, searches 8×8 blocks at the coarsest level and then refines them at each finer level, runs a per-pixel Lucas-Kanade refinement with symmetric gradients, weights the two warps by a forward-backward cycle error plus a photometric term, and holds the nearer frame at scene cuts.
 
 ## Accuracy
 
-Frame interpolation can only be measured against frames that exist. To measure it, take a clip, keep every other frame, interpolate back to the original rate, and compare the restored odd frames with the originals. On a 4-second 2560×1440 test clip, the interpolated frames average **26.7 dB** luma PSNR. The original frames that went through the same encode average 49.3 dB. The earlier per-pixel matcher scored 24.8 dB on the same clip, a plain cross-fade scores 25.2 dB, and ffmpeg's built-in motion-compensated `minterpolate` scores 25.4 dB (about 60× slower). On a synthetic exact-translation check, the pipeline reaches 42.5 dB.
+Interpolation can only be measured against frames that exist. Take a clip, keep every other frame, interpolate back to the original rate, and compare the restored odd frames with the originals. `sdk/tools/measure_accuracy.sh` does this and reports luma PSNR. The table uses RGB PSNR from `sdk/tools/eval_rgb.py` on the odd frames, which reads about 0.3 dB lower.
 
-The remaining gap is the limit of classical optical flow on fast motion and fine detail. Learned frame interpolation models are the next step for closer results.
+| Clip (4 s and 3 s segments of the test video) | Classical | Learned (default) |
+|---|---|---|
+| Clip 1 (0–4 s, 49 frames) | 25.36 dB | **27.11 dB** |
+| Clip 2 (4–7 s, 37 frames) | 25.16 dB | **27.00 dB** |
 
-GPU work is submitted one Metal threadgroup at a time, and concurrent calls through the SDK are serialized. This reduces GPU load at the cost of processing speed. The optional progress callback receives the number of input frames processed and an estimated total; the total is zero when the input duration is unavailable. Pass a `CancellationToken` to `interpolate_video` and call `cancel()` from another thread to stop the operation. Canceled operations set `Result.cancelled` and discard their temporary output.
+Reference points on clip 1: ffmpeg's `minterpolate` (motion-compensated) scored 24.1 dB, and a plain cross-fade 25.2 dB in luma PSNR. The original frames pass through the same encode and score about 49 dB. A synthetic exact-translation check reaches 42.5 dB, so the synthesis stage is sound and the remaining error comes from real motion.
 
-For MP4 input, the SDK encodes audio as AAC and omits subtitles so the resulting file is broadly compatible. Matroska input produces Matroska output and copies available audio and subtitle streams.
+Runtime on the 1440p clip with the learned pipeline: about 1.3 s per pair, 63 s for 49 pairs. The classical pipeline takes about 5 s. Most of the learned cost is model inference and CPU data conversion, and about 20 s is the 400 harmonic iterations.
+
+Settings from the sweep on clip 1 (RGB PSNR):
+
+| Setting | PSNR |
+|---|---|
+| RIFE, no post-processing | 26.81 dB |
+| + harmonic fill | 26.90 dB |
+| + acceleration (full strength) + harmonic fill | 27.06 dB |
+| + acceleration (half strength) + harmonic fill, threshold 40, 400 iterations | **27.12 dB** |
+| same, 100 iterations | 27.06 dB |
+| same, 50 iterations | 27.04 dB |
+| + TV-L1 variational refinement | no gain (26.77 dB with acceleration) |
+
+Other learned models were measured as well. IFRNet (MIT) scored 25.0 dB at scale 1.0 and 25.9 dB at 0.5, and was not used.
+
+## Model
+
+`models/RIFE_2560x1440.mlpackage` is the RIFE v4 IFNet exported by `tools/export_rife_coreml.py`. Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_RIFE_MODEL_PATH` to override it.
 
 ## C++ API
 
-Include `frame_booster.hpp` and link `libframe_booster`. `framebooster::interpolate_video(input, output, options)` returns source/output dimensions, frame rates, and frame counts. The default encoder is H.264 (`libx264`); `Options` also exposes insertion count, search radius, encoder, and quality value.
-
-The first implementation targets macOS and requires a Metal-capable GPU. Output video is re-encoded as H.264; audio is stream-copied when present.
+Include `frame_booster.hpp` and link `libframe_booster`. `framebooster::interpolate_video(input, output, options)` returns source and output dimensions, frame rates, frame counts, and which pipeline ran (`Result.learned`). `Options` exposes `method` (`Method::Learned` or `Method::Classical`), the insertion count, the classical search radius, the encoder, and the quality value.

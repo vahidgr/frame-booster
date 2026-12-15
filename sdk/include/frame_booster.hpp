@@ -7,7 +7,13 @@
 
 namespace framebooster {
 
+// Learned: RIFE v4 (MIT) flows with Core ML, acceleration-corrected synthesis
+// and harmonic occlusion fill. Requires a model at build time and an input no
+// larger than 2560x1440. Classical: the Metal dense-flow pipeline.
+enum class Method { Learned, Classical };
+
 struct Options {
+    Method method = Method::Learned;
     // Number of evenly spaced frames to insert between each source pair.
     unsigned inserts = 1;
     // Block search radius, in blocks, at the coarsest pyramid level. With the
@@ -26,6 +32,7 @@ struct Result {
     std::uint64_t input_frames = 0;
     std::uint64_t output_frames = 0;
     bool cancelled = false;
+    bool learned = false;  // true when the learned pipeline produced the output
 };
 
 class CancellationToken {

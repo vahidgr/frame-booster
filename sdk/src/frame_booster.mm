@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <CoreML/CoreML.h>
 #import <Metal/Metal.h>
 
 #include "frame_booster.hpp"
@@ -28,6 +29,9 @@
 #endif
 #ifndef FB_FFPROBE_PATH
 #define FB_FFPROBE_PATH "ffprobe"
+#endif
+#ifndef FB_RIFE_MODEL_PATH
+#define FB_RIFE_MODEL_PATH ""
 #endif
 #ifndef FB_METALLIB_PATH
 #define FB_METALLIB_PATH ""
@@ -369,6 +373,292 @@ void removeFile(const std::string& path) noexcept {
 
 } // namespace
 
+namespace {
+
+// ---------------------------------------------------------------------------
+// Learned pipeline: RIFE v4 flows from a Core ML model, then Metal synthesis.
+// ---------------------------------------------------------------------------
+
+constexpr uint32_t kCanvasWidth = 2560;
+constexpr uint32_t kCanvasHeight = 1440;
+// Strength of the acceleration correction. 0.5 was the best setting in the
+// benchmark sweep (see sdk/README.md).
+constexpr float kLearnedAccelScale = 0.5f;
+// Warp disagreement, in 8-bit levels, above which a pixel is filled harmonically.
+constexpr float kHarmonicThreshold = 40.0f;
+constexpr unsigned kHarmonicIterations = 400;
+
+struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t hasPrev, hasNext; };
+struct HarmonicParams { uint32_t width, height; float threshold; };
+
+MLModel* loadLearnedModel() {
+    if (!std::strlen(FB_RIFE_MODEL_PATH)) return nil;
+    NSString* path = [NSString stringWithUTF8String:FB_RIFE_MODEL_PATH];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
+    NSError* error = nil;
+    NSURL* compiled = [MLModel compileModelAtURL:[NSURL fileURLWithPath:path] error:&error];
+    if (!compiled) return nil;
+    MLModelConfiguration* configuration = [[MLModelConfiguration alloc] init];
+    configuration.computeUnits = MLComputeUnitsAll;
+    return [MLModel modelWithContentsOfURL:compiled configuration:configuration error:&error];
+}
+
+// Pads a decoded RGBA frame to the model canvas by repeating its edge pixels.
+void padToCanvas(const uint8_t* source, uint32_t width, uint32_t height, uint8_t* canvas) {
+    for (uint32_t y = 0; y < kCanvasHeight; ++y) {
+        const uint32_t sy = std::min(y, height - 1);
+        for (uint32_t x = 0; x < kCanvasWidth; ++x) {
+            const uint32_t sx = std::min(x, width - 1);
+            std::memcpy(canvas + (size_t(y) * kCanvasWidth + x) * 4,
+                        source + (size_t(sy) * width + sx) * 4, 4);
+        }
+    }
+}
+
+// Planar float input (1, 3, H, W) in 0...1 from a canvas-sized RGBA frame.
+MLMultiArray* makeModelInput(const uint8_t* canvas) {
+    NSError* error = nil;
+    MLMultiArray* array = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(kCanvasHeight), @(kCanvasWidth)]
+                                                     dataType:MLMultiArrayDataTypeFloat32 error:&error];
+    if (!array) throw std::runtime_error("Could not allocate the model input");
+    float* planes = static_cast<float*>(array.dataPointer);
+    const size_t pixels = size_t(kCanvasWidth) * kCanvasHeight;
+    for (size_t i = 0; i < pixels; ++i) {
+        for (size_t c = 0; c < 3; ++c) planes[c * pixels + i] = canvas[i * 4 + c] / 255.0f;
+    }
+    return array;
+}
+
+// Reads a model output array into the flow buffer (float4 per pixel: F0.xy, F1.zw)
+// and the mask buffer, honouring the array's strides and float16 output.
+void unpackModelOutputs(MLMultiArray* flow, MLMultiArray* mask, float* flowOut, float* maskOut) {
+    const NSInteger planeStride = flow.strides[1].integerValue;
+    const NSInteger rowStride = flow.strides[2].integerValue;
+    const NSInteger columnStride = flow.strides[3].integerValue;
+    const NSInteger maskRow = mask.strides[2].integerValue;
+    const NSInteger maskColumn = mask.strides[3].integerValue;
+    auto read = [&](MLMultiArray* array, NSInteger index) -> float {
+        return array.dataType == MLMultiArrayDataTypeFloat16
+            ? float(static_cast<const __fp16*>(array.dataPointer)[index])
+            : static_cast<const float*>(array.dataPointer)[index];
+    };
+    for (uint32_t y = 0; y < kCanvasHeight; ++y) {
+        for (uint32_t x = 0; x < kCanvasWidth; ++x) {
+            const size_t i = size_t(y) * kCanvasWidth + x;
+            const NSInteger base = NSInteger(y) * rowStride + NSInteger(x) * columnStride;
+            for (NSInteger c = 0; c < 4; ++c) flowOut[i * 4 + c] = read(flow, c * planeStride + base);
+            maskOut[i] = read(mask, NSInteger(y) * maskRow + NSInteger(x) * maskColumn);
+        }
+    }
+}
+
+// Learned interpolation. Pairs are processed with a three-frame window: the
+// flow for pair q is computed when frame q+1 arrives, and pair q-1 is
+// synthesised then, because its acceleration needs the flows on both sides.
+Result runLearned(MLModel* model, const std::string& input, const std::string& output,
+                  uint32_t width, uint32_t height, double fps, const std::string& outputRate,
+                  uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
+                  const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation) {
+    Result result{width, height, fps, fps * (opt.inserts + 1), 0, 0, false, true};
+    std::string temporaryOutput = temporaryOutputPath(output);
+    ChildPipe decoder, encoder;
+    try {
+        removeFile(temporaryOutput);
+        const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
+            " -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgba -";
+        std::string encodeCommand = quote(ffmpeg) + " -y -v error -f rawvideo -pixel_format rgba -video_size " +
+            std::to_string(width) + "x" + std::to_string(height) + " -framerate " + outputRate +
+            " -i - -i " + quote(input) + " -map 0:v:0 -map '1:a?' ";
+        if (mp4Output) {
+            encodeCommand += "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset medium -crf " +
+                quote(opt.quality) + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
+        } else {
+            encodeCommand += "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
+                " -preset medium -crf " + quote(opt.quality) + " -pix_fmt yuv420p -f matroska ";
+        }
+        encodeCommand += quote(temporaryOutput);
+        decoder = ChildPipe::start(decodeCommand, "r");
+        encoder = ChildPipe::start(encodeCommand, "w");
+
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (!device) throw std::runtime_error("No Metal GPU is available");
+        NSError* error = nil;
+        NSString* libraryPath = [[NSBundle mainBundle] pathForResource:@"default" ofType:@"metallib"];
+        if (!libraryPath && std::strlen(FB_METALLIB_PATH)) libraryPath = [NSString stringWithUTF8String:FB_METALLIB_PATH];
+        if (!libraryPath) throw std::runtime_error("Could not find the Metal shader library in the app bundle");
+        id<MTLLibrary> library = [device newLibraryWithURL:[NSURL fileURLWithPath:libraryPath] error:&error];
+        if (!library) throw std::runtime_error("Could not load Metal library");
+        auto pipeline = [&](NSString* name) {
+            id<MTLFunction> function = [library newFunctionWithName:name];
+            if (!function) throw std::runtime_error(std::string("Metal shader function is missing: ") + [name UTF8String]);
+            id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:function error:&error];
+            if (!state) throw std::runtime_error(std::string("Could not create Metal pipeline: ") + [name UTF8String]);
+            return state;
+        };
+        id<MTLComputePipelineState> synthesisPipeline = pipeline(@"learned_synthesis");
+        id<MTLComputePipelineState> harmonicPipeline = pipeline(@"harmonic_step");
+        id<MTLComputePipelineState> rgbaPipeline = pipeline(@"to_rgba");
+        id<MTLCommandQueue> queue = [device newCommandQueue];
+
+        const size_t canvasBytes = size_t(kCanvasWidth) * kCanvasHeight * 4;
+        const size_t canvasPixels = size_t(kCanvasWidth) * kCanvasHeight;
+        auto makeBuffer = [&](size_t length) {
+            return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
+        };
+        id<MTLBuffer> frameA = makeBuffer(canvasBytes), frameB = makeBuffer(canvasBytes);
+        id<MTLBuffer> synthesised = makeBuffer(canvasPixels * 16);
+        id<MTLBuffer> harmonicEven = makeBuffer(canvasPixels * 16), harmonicOdd = makeBuffer(canvasPixels * 16);
+        std::vector<id<MTLBuffer>> flows, masks, outputs;
+        for (int slot = 0; slot < 3; ++slot) {
+            flows.push_back(makeBuffer(canvasPixels * 16));
+            masks.push_back(makeBuffer(canvasPixels * 4));
+        }
+        for (unsigned index = 0; index < opt.inserts; ++index) outputs.push_back(makeBuffer(canvasBytes));
+
+        // Three-frame window of canvas RGBA frames and their model inputs.
+        struct Slot { std::vector<uint8_t> rgba; MLMultiArray* planar = nil; };
+        std::vector<Slot> window(3);
+        std::vector<uint8_t> decoded(size_t(width) * height * 4);
+        auto readInto = [&](size_t index) -> bool {
+            if (!readFrame(decoder.stream(), decoded, cancellation)) return false;
+            window[index % 3].rgba.resize(canvasBytes);
+            padToCanvas(decoded.data(), width, height, window[index % 3].rgba.data());
+            window[index % 3].planar = makeModelInput(window[index % 3].rgba.data());
+            return true;
+        };
+        std::vector<uint8_t> cropped(size_t(width) * height * 4);
+        auto writeCanvasFrame = [&](id<MTLBuffer> buffer) {
+            const uint8_t* source = static_cast<const uint8_t*>([buffer contents]);
+            for (uint32_t y = 0; y < height; ++y) {
+                std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * kCanvasWidth * 4, size_t(width) * 4);
+            }
+            if (fwrite(cropped.data(), 1, cropped.size(), encoder.stream()) != cropped.size() || fflush(encoder.stream()) != 0) {
+                throw std::runtime_error("Failed writing encoded frame");
+            }
+            result.output_frames++;
+        };
+        auto writeWindowFrame = [&](size_t index) {
+            std::memcpy([frameA contents], window[index % 3].rgba.data(), canvasBytes);
+            writeCanvasFrame(frameA);
+        };
+
+        // Flow of pair q from frames q and q+1.
+        auto computeFlow = [&](size_t q) {
+            @autoreleasepool {
+                NSDictionary* features = @{@"img0": window[q % 3].planar, @"img1": window[(q + 1) % 3].planar};
+                NSError* error = nil;
+                MLDictionaryFeatureProvider* provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:features error:&error];
+                id<MLFeatureProvider> prediction = [model predictionFromFeatures:provider error:&error];
+                if (!prediction) throw std::runtime_error("The learned model failed to run");
+                MLMultiArray* flow = [prediction featureValueForName:@"flow"].multiArrayValue;
+                MLMultiArray* mask = [prediction featureValueForName:@"mask"].multiArrayValue;
+                unpackModelOutputs(flow, mask, static_cast<float*>([flows[q % 3] contents]),
+                                   static_cast<float*>([masks[q % 3] contents]));
+            }
+        };
+
+        // Synthesises the inserted frames of pair p. flowCount is the number of
+        // flows computed so far, so flow p+1 exists when p + 2 <= flowCount.
+        auto synthesisePair = [&](size_t p, size_t flowCount) {
+            writeWindowFrame(p);
+            const bool hasPrev = p >= 1;
+            const bool hasNext = p + 2 <= flowCount;
+            std::memcpy([frameA contents], window[p % 3].rgba.data(), canvasBytes);
+            std::memcpy([frameB contents], window[(p + 1) % 3].rgba.data(), canvasBytes);
+            id<MTLCommandBuffer> commandBuffer = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
+            if (!commandBuffer || !encoder) throw std::runtime_error("Could not create a Metal command encoder");
+            const MTLSize grid = MTLSizeMake(kCanvasWidth, kCanvasHeight, 1);
+            const MTLSize tile = MTLSizeMake(8, 8, 1);
+            auto dispatch = [&](id<MTLComputePipelineState> state, MTLSize size, const auto& bind) {
+                [encoder setComputePipelineState:state];
+                bind();
+                [encoder dispatchThreads:size threadsPerThreadgroup:tile];
+                [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            };
+            const size_t current = p % 3, previous = (p + 2) % 3, next = (p + 1) % 3;
+            for (unsigned index = 0; index < opt.inserts; ++index) {
+                const float t = float(index + 1) / float(opt.inserts + 1);
+                const LearnedParams params{kCanvasWidth, kCanvasHeight, t, kLearnedAccelScale,
+                                           hasPrev ? 1u : 0u, hasNext ? 1u : 0u};
+                dispatch(synthesisPipeline, grid, [&] {
+                    [encoder setBuffer:frameA offset:0 atIndex:0];
+                    [encoder setBuffer:frameB offset:0 atIndex:1];
+                    [encoder setBuffer:flows[current] offset:0 atIndex:2];
+                    [encoder setBuffer:flows[hasPrev ? previous : current] offset:0 atIndex:3];
+                    [encoder setBuffer:flows[hasNext ? next : current] offset:0 atIndex:4];
+                    [encoder setBuffer:masks[current] offset:0 atIndex:5];
+                    [encoder setBuffer:synthesised offset:0 atIndex:6];
+                    [encoder setBytes:&params length:sizeof(params) atIndex:7];
+                });
+                const HarmonicParams harmonic{kCanvasWidth, kCanvasHeight, kHarmonicThreshold};
+                id<MTLBuffer> source = synthesised;
+                for (unsigned iteration = 0; iteration < kHarmonicIterations; ++iteration) {
+                    id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicEven : harmonicOdd;
+                    dispatch(harmonicPipeline, grid, [&] {
+                        [encoder setBuffer:synthesised offset:0 atIndex:0];
+                        [encoder setBuffer:source offset:0 atIndex:1];
+                        [encoder setBuffer:target offset:0 atIndex:2];
+                        [encoder setBytes:&harmonic length:sizeof(harmonic) atIndex:3];
+                    });
+                    source = target;
+                }
+                dispatch(rgbaPipeline, grid, [&] {
+                    [encoder setBuffer:source offset:0 atIndex:0];
+                    [encoder setBuffer:outputs[index] offset:0 atIndex:1];
+                    const ImageParams image{kCanvasWidth, kCanvasHeight};
+                    [encoder setBytes:&image length:sizeof(image) atIndex:2];
+                });
+            }
+            finishComputeBatch(commandBuffer, encoder, cancellation);
+            for (unsigned index = 0; index < opt.inserts; ++index) writeCanvasFrame(outputs[index]);
+        };
+
+        // Frame 0 and the streaming loop.
+        checkCancellation(cancellation);
+        if (!readInto(0)) throw std::runtime_error("Input video contains no frames");
+        result.input_frames = 1;
+        if (progress) progress(1, estimatedFrames);
+        size_t last = 0;
+        while (true) {
+            checkCancellation(cancellation);
+            if (!readInto(last + 1)) break;
+            last++;
+            result.input_frames++;
+            if (progress) progress(result.input_frames, estimatedFrames);
+            computeFlow(last - 1);
+            if (last >= 2) synthesisePair(last - 2, last);
+        }
+        if (last == 0) {
+            writeWindowFrame(0);
+        } else {
+            synthesisePair(last - 1, last);
+            writeWindowFrame(last);
+        }
+
+        if (!decoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video decoding failed");
+        if (!encoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video encoding failed");
+        checkCancellation(cancellation);
+        std::error_code renameError;
+        std::filesystem::rename(temporaryOutput, output, renameError);
+        if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
+        return result;
+    } catch (const CancelledOperation&) {
+        decoder.terminate();
+        encoder.terminate();
+        removeFile(temporaryOutput);
+        result.cancelled = true;
+        return result;
+    } catch (...) {
+        decoder.terminate();
+        encoder.terminate();
+        removeFile(temporaryOutput);
+        throw;
+    }
+}
+
+} // namespace
+
 Result interpolate_video(const std::string& input, const std::string& output, const Options& opt,
                          const ProgressCallback& progress, const CancellationToken* cancellation) {
     if (opt.inserts < 1 || opt.inserts > 8) throw std::invalid_argument("inserts must be between 1 and 8");
@@ -437,6 +727,13 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         const long long outputNumerator = std::stoll(rateNumerator) * (opt.inserts + 1);
         const std::string outputRate = std::to_string(outputNumerator) + "/" + rateDenominator;
         const uint64_t estimatedFrames = duration > 0 ? uint64_t(duration * fps + 0.5) : 0;
+        const bool mp4Output = isMp4Format(inputFormat) || (!inputFormat.empty() && isMp4Path(input));
+        if (opt.method == Method::Learned && width <= kCanvasWidth && height <= kCanvasHeight) {
+            if (MLModel* model = loadLearnedModel()) {
+                return runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
+                                  mp4Output, ffmpeg, opt, progress, cancellation);
+            }
+        }
         result = {width, height, fps, fps * (opt.inserts + 1), 0, 0, false};
         checkCancellation(cancellation);
 
@@ -528,7 +825,6 @@ Result interpolate_video(const std::string& input, const std::string& output, co
 
         temporaryOutput = temporaryOutputPath(actualOutput);
         removeFile(temporaryOutput);
-        const bool mp4Output = isMp4Format(inputFormat) || (!inputFormat.empty() && isMp4Path(input));
         const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
             " -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgba -";
         std::string encodeCommand = quote(ffmpeg) + " -y -v error -f rawvideo -pixel_format rgba -video_size " +

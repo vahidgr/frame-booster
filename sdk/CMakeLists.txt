@@ -22,8 +22,9 @@ target_compile_options(frame_booster PRIVATE -fobjc-arc)
 target_compile_definitions(frame_booster PRIVATE
   FB_FFMPEG_PATH="${FFMPEG_EXECUTABLE}"
   FB_FFPROBE_PATH="${FFPROBE_EXECUTABLE}"
-  FB_METALLIB_PATH="${METAL_LIB}")
-target_link_libraries(frame_booster PRIVATE "-framework Foundation" "-framework Metal")
+  FB_METALLIB_PATH="${METAL_LIB}"
+  FB_RIFE_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/RIFE_2560x1440.mlpackage")
+target_link_libraries(frame_booster PRIVATE "-framework Foundation" "-framework Metal" "-framework CoreML")
 set_target_properties(frame_booster PROPERTIES PUBLIC_HEADER include/frame_booster.hpp)
 
 add_executable(frame-booster-cli src/main.cpp)

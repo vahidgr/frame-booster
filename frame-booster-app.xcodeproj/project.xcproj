@@ -60,6 +60,8 @@
           "Metal",
           "-framework",
           "Foundation",
+          "-framework",
+          "CoreML",
         ],
         "PRODUCT_BUNDLE_IDENTIFIER": "devplaceholder.$(PROJECT_UNIQUE_VALUE:identifier).$(PRODUCT_NAME:rfc1034identifier)",
         "PRODUCT_NAME": "$(TARGET_NAME)",
