@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
+#include <memory>
 #include <mutex>
 #include <poll.h>
 #include <spawn.h>
@@ -486,18 +487,323 @@ private:
 namespace {
 
 // ---------------------------------------------------------------------------
-// Hybrid mode: the classical pass is written next to the output and removed afterwards.
-std::string hybridPartnerPath(const std::string& output) {
-    const std::filesystem::path destination(output);
-    return (destination.parent_path() / (destination.stem().string() + ".hybrid-classical.mkv")).string();
-}
+// ---------------------------------------------------------------------------
+// Classical pair engine. It holds the GPU state for one frame size and processes
+// one pair per advance() call, so the classical runner and the hybrid method
+// share the same code and no intermediate file is needed.
+// ---------------------------------------------------------------------------
+struct PyramidLevel { uint32_t width, height, blocksX, blocksY; };
 
-// The classical pass keeps the input container (MP4 or Matroska), so accept either extension.
-std::string existingPartnerPath(const std::string& expected) {
-    if (std::filesystem::exists(expected)) return expected;
-    std::filesystem::path alternative(expected);
-    alternative.replace_extension(".mp4");
-    return alternative.string();
+struct ClassicalTuning {
+    uint32_t minSide, compose, fusion;
+    unsigned lkIters;
+    float photometric, s0;
+    int32_t searchRadius;
+};
+
+class ClassicalEngine {
+public:
+    ClassicalEngine(id<MTLDevice> device, id<MTLLibrary> library, id<MTLCommandQueue> queue,
+                    uint32_t width, uint32_t height, unsigned inserts, const ClassicalTuning& tuning) {
+        queue_ = queue;
+        width_ = width;
+        height_ = height;
+        inserts_ = inserts;
+        tuning_ = tuning;
+        bytes_ = size_t(width) * height * 4;
+        pixels_ = size_t(width) * height;
+        NSError* error = nil;
+        auto pipeline = [&](NSString* name) {
+            id<MTLFunction> function = [library newFunctionWithName:name];
+            if (!function) throw std::runtime_error(std::string("Metal shader function is missing: ") + [name UTF8String]);
+            id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:function error:&error];
+            if (!state) throw std::runtime_error(std::string("Could not create Metal pipeline: ") + [name UTF8String]);
+            return state;
+        };
+        lumaPipeline_ = pipeline(@"luma_from_rgba");
+        downsamplePipeline_ = pipeline(@"downsample_luma");
+        gradientPipeline_ = pipeline(@"luma_gradient");
+        blockMotionPipeline_ = pipeline(@"estimate_block_motion");
+        blocksToFlowPipeline_ = pipeline(@"blocks_to_flow");
+        upsamplePipeline_ = pipeline(@"upsample_flow");
+        productsPipeline_ = pipeline(@"lk_products");
+        boxPipeline_ = pipeline(@"box_filter");
+        solvePipeline_ = pipeline(@"lk_solve");
+        consistencyPipeline_ = pipeline(@"flow_consistency");
+        warpPipeline_ = pipeline(@"make_middle");
+
+        // Coarse-to-fine pyramid: levels halve until the shorter side would drop below minSide.
+        const uint32_t shortSide = std::min(width, height);
+        size_t count = 1;
+        while (count < 6 && (shortSide >> count) >= tuning.minSide) ++count;
+        levels_.resize(count);
+        for (size_t l = 0; l < count; ++l) {
+            levels_[l].width = l == 0 ? width : (levels_[l - 1].width + 1) / 2;
+            levels_[l].height = l == 0 ? height : (levels_[l - 1].height + 1) / 2;
+            levels_[l].blocksX = (levels_[l].width + kMotionBlock - 1) / kMotionBlock;
+            levels_[l].blocksY = (levels_[l].height + kMotionBlock - 1) / kMotionBlock;
+        }
+        coarse_ = count - 1;
+        coarseBlocks_ = size_t(levels_[coarse_].blocksX) * levels_[coarse_].blocksY;
+
+        auto make = [&](size_t length) {
+            return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
+        };
+        frameA_ = make(bytes_);
+        frameB_ = make(bytes_);
+        errorForward_ = make(pixels_ * sizeof(float));
+        errorBackward_ = make(pixels_ * sizeof(float));
+        for (int slot = 0; slot < 2; ++slot) {
+            for (unsigned k = 0; k < inserts; ++k) outputs_[slot].push_back(make(bytes_));
+        }
+        for (const PyramidLevel& level : levels_) {
+            const size_t levelPixels = size_t(level.width) * level.height;
+            const size_t levelBlocks = size_t(level.blocksX) * level.blocksY;
+            lumaA_.push_back(make(levelPixels * sizeof(float)));
+            lumaB_.push_back(make(levelPixels * sizeof(float)));
+            gradA_.push_back(make(levelPixels * sizeof(float) * 2));
+            gradB_.push_back(make(levelPixels * sizeof(float) * 2));
+            flowF_.push_back(make(levelPixels * sizeof(float) * 2));
+            flowG_.push_back(make(levelPixels * sizeof(float) * 2));
+            products_.push_back(make(levelPixels * sizeof(float) * 4));
+            productsY_.push_back(make(levelPixels * sizeof(float)));
+            scratch_.push_back(make(levelPixels * sizeof(float) * 4));
+            scratchY_.push_back(make(levelPixels * sizeof(float)));
+            blockForward_.push_back(make(levelBlocks * sizeof(float) * 4));
+            blockBackward_.push_back(make(levelBlocks * sizeof(float) * 4));
+        }
+    }
+
+    // First frame: uploads it and builds its pyramid.
+    void start(const uint8_t* rgba, const CancellationToken* cancellation) {
+        std::memcpy([frameA_ contents], rgba, bytes_);
+        submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodePyramid(enc, frameA_, lumaA_, gradA_); });
+    }
+
+    // Next frame. Afterwards output(pairs() - 1, k) holds the k-th inserted frame between
+    // the previous frame and this one.
+    void advance(const uint8_t* rgba, const CancellationToken* cancellation) {
+        std::memcpy([frameB_ contents], rgba, bytes_);
+        submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodeAnalysis(enc); });
+        const double matchError = 0.5 * (meanMotionError(blockForward_[coarse_], coarseBlocks_) +
+                                         meanMotionError(blockBackward_[coarse_], coarseBlocks_));
+        const bool hold = matchError > kSceneCutError;
+        const size_t slot = pairs_ % 2;
+        submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodeWarps(enc, slot, hold); });
+        holds_[slot] = hold;
+        std::swap(frameA_, frameB_);
+        std::swap(lumaA_, lumaB_);
+        std::swap(gradA_, gradB_);
+        ++pairs_;
+    }
+
+    // Valid for the two most recent pairs.
+    id<MTLBuffer> output(size_t pair, unsigned k) const { return outputs_[pair % 2][k]; }
+    bool hold(size_t pair) const { return holds_[pair % 2]; }
+    size_t pairs() const { return pairs_; }
+
+private:
+    template <typename Record>
+    void submit(const CancellationToken* cancellation, Record record) {
+        id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
+        if (!commandBuffer || !encoder) throw std::runtime_error("Could not create a Metal command encoder");
+        record(encoder);
+        finishComputeBatch(commandBuffer, encoder, cancellation);
+    }
+
+    template <typename Bind>
+    static void dispatch(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> state, MTLSize grid,
+                         MTLSize group, Bind bind) {
+        [enc setComputePipelineState:state];
+        bind();
+        [enc dispatchThreads:grid threadsPerThreadgroup:group];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    }
+
+    void encodePyramid(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> source,
+                       const std::vector<id<MTLBuffer>>& luma, const std::vector<id<MTLBuffer>>& gradient) {
+        const ScaleParams toLuma{width_, height_, levels_[0].width, levels_[0].height};
+        dispatch(enc, lumaPipeline_, MTLSizeMake(levels_[0].width, levels_[0].height, 1), MTLSizeMake(8, 8, 1), [&] {
+            [enc setBuffer:source offset:0 atIndex:0];
+            [enc setBuffer:luma[0] offset:0 atIndex:1];
+            [enc setBytes:&toLuma length:sizeof(toLuma) atIndex:2];
+        });
+        for (size_t l = 1; l < levels_.size(); ++l) {
+            const ScaleParams halve{levels_[l - 1].width, levels_[l - 1].height, levels_[l].width, levels_[l].height};
+            dispatch(enc, downsamplePipeline_, MTLSizeMake(levels_[l].width, levels_[l].height, 1), MTLSizeMake(8, 8, 1), [&] {
+                [enc setBuffer:luma[l - 1] offset:0 atIndex:0];
+                [enc setBuffer:luma[l] offset:0 atIndex:1];
+                [enc setBytes:&halve length:sizeof(halve) atIndex:2];
+            });
+        }
+        for (size_t l = 0; l < levels_.size(); ++l) {
+            const ImageParams image{levels_[l].width, levels_[l].height};
+            dispatch(enc, gradientPipeline_, MTLSizeMake(levels_[l].width, levels_[l].height, 1), MTLSizeMake(8, 8, 1), [&] {
+                [enc setBuffer:luma[l] offset:0 atIndex:0];
+                [enc setBuffer:gradient[l] offset:0 atIndex:1];
+                [enc setBytes:&image length:sizeof(image) atIndex:2];
+            });
+        }
+    }
+
+    // Lucas-Kanade refinement of one level: normal-equation terms, a box window, then a solve.
+    void refineLevel(id<MTLComputeCommandEncoder> enc, size_t l, id<MTLBuffer> source, id<MTLBuffer> target,
+                     id<MTLBuffer> sourceGradient, id<MTLBuffer> targetGradient, id<MTLBuffer> flow, unsigned iterations) {
+        const PyramidLevel& level = levels_[l];
+        const MTLSize grid = MTLSizeMake(level.width, level.height, 1);
+        const MTLSize group = MTLSizeMake(8, 8, 1);
+        const ImageParams image{level.width, level.height};
+        const BoxParams horizontal{level.width, level.height, kLkRadius, 0};
+        const BoxParams vertical{level.width, level.height, kLkRadius, 1};
+        for (unsigned iteration = 0; iteration < iterations; ++iteration) {
+            dispatch(enc, productsPipeline_, grid, group, [&] {
+                [enc setBuffer:source offset:0 atIndex:0];
+                [enc setBuffer:target offset:0 atIndex:1];
+                [enc setBuffer:sourceGradient offset:0 atIndex:2];
+                [enc setBuffer:targetGradient offset:0 atIndex:3];
+                [enc setBuffer:flow offset:0 atIndex:4];
+                [enc setBuffer:products_[l] offset:0 atIndex:5];
+                [enc setBuffer:productsY_[l] offset:0 atIndex:6];
+                [enc setBytes:&image length:sizeof(image) atIndex:7];
+            });
+            dispatch(enc, boxPipeline_, grid, group, [&] {
+                [enc setBuffer:products_[l] offset:0 atIndex:0];
+                [enc setBuffer:productsY_[l] offset:0 atIndex:1];
+                [enc setBuffer:scratch_[l] offset:0 atIndex:2];
+                [enc setBuffer:scratchY_[l] offset:0 atIndex:3];
+                [enc setBytes:&horizontal length:sizeof(horizontal) atIndex:4];
+            });
+            dispatch(enc, boxPipeline_, grid, group, [&] {
+                [enc setBuffer:scratch_[l] offset:0 atIndex:0];
+                [enc setBuffer:scratchY_[l] offset:0 atIndex:1];
+                [enc setBuffer:products_[l] offset:0 atIndex:2];
+                [enc setBuffer:productsY_[l] offset:0 atIndex:3];
+                [enc setBytes:&vertical length:sizeof(vertical) atIndex:4];
+            });
+            dispatch(enc, solvePipeline_, grid, group, [&] {
+                [enc setBuffer:products_[l] offset:0 atIndex:0];
+                [enc setBuffer:productsY_[l] offset:0 atIndex:1];
+                [enc setBuffer:flow offset:0 atIndex:2];
+                [enc setBytes:&image length:sizeof(image) atIndex:3];
+            });
+        }
+    }
+
+    void upsampleFlow(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> source, size_t from,
+                      id<MTLBuffer> destination, size_t to) {
+        const ResizeParams resize{levels_[from].width, levels_[from].height, levels_[to].width, levels_[to].height};
+        dispatch(enc, upsamplePipeline_, MTLSizeMake(levels_[to].width, levels_[to].height, 1), MTLSizeMake(8, 8, 1), [&] {
+            [enc setBuffer:source offset:0 atIndex:0];
+            [enc setBuffer:destination offset:0 atIndex:1];
+            [enc setBytes:&resize length:sizeof(resize) atIndex:2];
+        });
+    }
+
+    // Pyramids, coarse-to-fine block search and flow refinement, then the consistency maps.
+    void encodeAnalysis(id<MTLComputeCommandEncoder> enc) {
+        encodePyramid(enc, frameB_, lumaB_, gradB_);
+        for (size_t l = levels_.size(); l-- > 0;) {
+            const PyramidLevel& level = levels_[l];
+            if (l < coarse_) {
+                upsampleFlow(enc, flowF_[l + 1], l + 1, flowF_[l], l);
+                upsampleFlow(enc, flowG_[l + 1], l + 1, flowG_[l], l);
+            }
+            const bool predicted = l < coarse_;
+            const MotionParams search{level.width, level.height, level.blocksX, level.blocksY, kMotionBlock,
+                                      predicted ? kBlockRefineRadius : tuning_.searchRadius, kVectorPenalty,
+                                      predicted ? 1u : 0u};
+            const MTLSize blockGrid = MTLSizeMake(level.blocksX, level.blocksY, 1);
+            dispatch(enc, blockMotionPipeline_, blockGrid, MTLSizeMake(8, 8, 1), [&] {
+                [enc setBuffer:lumaA_[l] offset:0 atIndex:0];
+                [enc setBuffer:lumaB_[l] offset:0 atIndex:1];
+                [enc setBuffer:flowF_[l] offset:0 atIndex:2];
+                [enc setBuffer:blockForward_[l] offset:0 atIndex:3];
+                [enc setBytes:&search length:sizeof(search) atIndex:4];
+            });
+            dispatch(enc, blockMotionPipeline_, blockGrid, MTLSizeMake(8, 8, 1), [&] {
+                [enc setBuffer:lumaB_[l] offset:0 atIndex:0];
+                [enc setBuffer:lumaA_[l] offset:0 atIndex:1];
+                [enc setBuffer:flowG_[l] offset:0 atIndex:2];
+                [enc setBuffer:blockBackward_[l] offset:0 atIndex:3];
+                [enc setBytes:&search length:sizeof(search) atIndex:4];
+            });
+            const BlockFieldParams field{level.width, level.height, level.blocksX, level.blocksY, kMotionBlock};
+            dispatch(enc, blocksToFlowPipeline_, MTLSizeMake(level.width, level.height, 1), MTLSizeMake(8, 8, 1), [&] {
+                [enc setBuffer:blockForward_[l] offset:0 atIndex:0];
+                [enc setBuffer:flowF_[l] offset:0 atIndex:1];
+                [enc setBytes:&field length:sizeof(field) atIndex:2];
+            });
+            dispatch(enc, blocksToFlowPipeline_, MTLSizeMake(level.width, level.height, 1), MTLSizeMake(8, 8, 1), [&] {
+                [enc setBuffer:blockBackward_[l] offset:0 atIndex:0];
+                [enc setBuffer:flowG_[l] offset:0 atIndex:1];
+                [enc setBytes:&field length:sizeof(field) atIndex:2];
+            });
+            refineLevel(enc, l, lumaA_[l], lumaB_[l], gradA_[l], gradB_[l], flowF_[l], tuning_.lkIters);
+            refineLevel(enc, l, lumaB_[l], lumaA_[l], gradB_[l], gradA_[l], flowG_[l], tuning_.lkIters);
+        }
+        const MTLSize fineGrid = MTLSizeMake(width_, height_, 1);
+        const ImageParams image{width_, height_};
+        dispatch(enc, consistencyPipeline_, fineGrid, MTLSizeMake(8, 8, 1), [&] {
+            [enc setBuffer:flowF_[0] offset:0 atIndex:0];
+            [enc setBuffer:flowG_[0] offset:0 atIndex:1];
+            [enc setBuffer:lumaA_[0] offset:0 atIndex:2];
+            [enc setBuffer:lumaB_[0] offset:0 atIndex:3];
+            [enc setBuffer:errorForward_ offset:0 atIndex:4];
+            [enc setBytes:&image length:sizeof(image) atIndex:5];
+            [enc setBytes:&tuning_.photometric length:sizeof(float) atIndex:6];
+        });
+        dispatch(enc, consistencyPipeline_, fineGrid, MTLSizeMake(8, 8, 1), [&] {
+            [enc setBuffer:flowG_[0] offset:0 atIndex:0];
+            [enc setBuffer:flowF_[0] offset:0 atIndex:1];
+            [enc setBuffer:lumaB_[0] offset:0 atIndex:2];
+            [enc setBuffer:lumaA_[0] offset:0 atIndex:3];
+            [enc setBuffer:errorBackward_ offset:0 atIndex:4];
+            [enc setBytes:&image length:sizeof(image) atIndex:5];
+            [enc setBytes:&tuning_.photometric length:sizeof(float) atIndex:6];
+        });
+    }
+
+    // Synthesises the inserted frames of the current pair from the previous and current frames.
+    void encodeWarps(id<MTLComputeCommandEncoder> enc, size_t slot, bool hold) {
+        for (unsigned index = 0; index < inserts_; ++index) {
+            const float time = float(index + 1) / float(inserts_ + 1);
+            const WarpParams warp{width_, height_, time, kConsistencyScale, hold ? 1u : 0u,
+                                  tuning_.compose, tuning_.fusion, tuning_.s0};
+            dispatch(enc, warpPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
+                [enc setBuffer:frameA_ offset:0 atIndex:0];
+                [enc setBuffer:frameB_ offset:0 atIndex:1];
+                [enc setBuffer:flowF_[0] offset:0 atIndex:2];
+                [enc setBuffer:flowG_[0] offset:0 atIndex:3];
+                [enc setBuffer:errorForward_ offset:0 atIndex:4];
+                [enc setBuffer:errorBackward_ offset:0 atIndex:5];
+                [enc setBuffer:outputs_[slot][index] offset:0 atIndex:6];
+                [enc setBytes:&warp length:sizeof(warp) atIndex:7];
+            });
+        }
+    }
+
+    id<MTLCommandQueue> queue_;
+    id<MTLComputePipelineState> lumaPipeline_, downsamplePipeline_, gradientPipeline_, blockMotionPipeline_,
+        blocksToFlowPipeline_, upsamplePipeline_, productsPipeline_, boxPipeline_, solvePipeline_,
+        consistencyPipeline_, warpPipeline_;
+    uint32_t width_ = 0, height_ = 0;
+    unsigned inserts_ = 0;
+    ClassicalTuning tuning_{};
+    size_t bytes_ = 0, pixels_ = 0, coarse_ = 0, coarseBlocks_ = 0, pairs_ = 0;
+    std::vector<PyramidLevel> levels_;
+    id<MTLBuffer> frameA_, frameB_, errorForward_, errorBackward_;
+    std::vector<id<MTLBuffer>> outputs_[2];
+    bool holds_[2] = {false, false};
+    std::vector<id<MTLBuffer>> lumaA_, lumaB_, gradA_, gradB_, flowF_, flowG_, products_, productsY_,
+        scratch_, scratchY_, blockForward_, blockBackward_;
+};
+
+// Classical settings from the sweep, overridable through FB_* for experiments.
+ClassicalTuning classicalTuning(const Options& opt) {
+    return ClassicalTuning{envValue("FB_MINSIDE", kMinPyramidSide), envValue("FB_COMPOSE", 2u),
+                           envValue("FB_FUSION", 1u), envValue("FB_LKITERS", kLkIterations),
+                           envValue("FB_PHOTO", kPhotometricWeight), envValue("FB_S0", 4.0f), opt.search_radius};
 }
 
 // Learned pipeline: RIFE v4 flows from a Core ML model, then Metal synthesis.
@@ -608,10 +914,13 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                   uint32_t width, uint32_t height, double fps, const std::string& outputRate,
                   uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
                   const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation,
-                  ReferenceScorer& scorer, const std::string& partner) {
+                  ReferenceScorer& scorer, bool classicalBlend) {
     Result result{width, height, fps, fps * (opt.inserts + 1), 0, 0, false, true};
+    // Post-processing settings. Defaults are the tuned values; FB_ACCEL and FB_HARM override them for experiments.
+    const float accelScale = envValue("FB_ACCEL", kLearnedAccelScale);
+    const float harmThreshold = envValue("FB_HARM", kHarmonicThreshold);
     std::string temporaryOutput = temporaryOutputPath(output);
-    ChildPipe decoder, encoder, partnerDecoder;
+    ChildPipe decoder, encoder;
     try {
         removeFile(temporaryOutput);
         const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
@@ -629,16 +938,6 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         encodeCommand += quote(temporaryOutput);
         decoder = ChildPipe::start(decodeCommand, "r");
         encoder = ChildPipe::start(encodeCommand, "w");
-        std::vector<uint8_t> partnerBuffer(size_t(width) * height * 4);
-        if (!partner.empty()) {
-            partnerDecoder = ChildPipe::start(quote(ffmpeg) + " -v error -i " + quote(partner) +
-                " -map 0:v:0 -f rawvideo -pix_fmt rgba -", "r");
-        }
-        auto readPartner = [&]() {
-            if (!readFrame(partnerDecoder.stream(), partnerBuffer, cancellation)) {
-                throw std::runtime_error("The classical pass ended before the learned pass");
-            }
-        };
 
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device) throw std::runtime_error("No Metal GPU is available");
@@ -661,6 +960,11 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         id<MTLComputePipelineState> harmonicDownPipeline = pipeline(@"harmonic_downsample");
         id<MTLComputePipelineState> harmonicUpPipeline = pipeline(@"harmonic_upsample");
         id<MTLCommandQueue> queue = [device newCommandQueue];
+        std::unique_ptr<ClassicalEngine> classical;
+        if (classicalBlend) {
+            classical = std::make_unique<ClassicalEngine>(device, library, queue, kCanvasWidth, kCanvasHeight,
+                                                          opt.inserts, classicalTuning(opt));
+        }
 
         const size_t canvasBytes = size_t(kCanvasWidth) * kCanvasHeight * 4;
         const size_t canvasPixels = size_t(kCanvasWidth) * kCanvasHeight;
@@ -691,18 +995,20 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             return true;
         };
         std::vector<uint8_t> cropped(size_t(width) * height * 4);
-        // blend: average with the classical frame at this position (inserted frames only).
-        // Original frames pass through unchanged, but the partner stream is still advanced.
-        auto writeCanvasFrame = [&](id<MTLBuffer> buffer, bool blend) {
+        // partnerBuffer: average the crop with this canvas buffer (inserted frames only). Original
+        // frames pass through unchanged.
+        auto writeCanvasFrame = [&](id<MTLBuffer> buffer, id<MTLBuffer> partnerBuffer) {
             const uint8_t* source = static_cast<const uint8_t*>([buffer contents]);
             for (uint32_t y = 0; y < height; ++y) {
                 std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * kCanvasWidth * 4, size_t(width) * 4);
             }
-            if (!partner.empty()) {
-                readPartner();
-                if (blend) {
-                    for (size_t i = 0; i < cropped.size(); ++i) {
-                        cropped[i] = static_cast<uint8_t>((int(cropped[i]) + int(partnerBuffer[i]) + 1) / 2);
+            if (partnerBuffer) {
+                const uint8_t* other = static_cast<const uint8_t*>([partnerBuffer contents]);
+                for (uint32_t y = 0; y < height; ++y) {
+                    uint8_t* row = cropped.data() + size_t(y) * width * 4;
+                    const uint8_t* partnerRow = other + size_t(y) * kCanvasWidth * 4;
+                    for (size_t i = 0; i < size_t(width) * 4; ++i) {
+                        row[i] = static_cast<uint8_t>((int(row[i]) + int(partnerRow[i]) + 1) / 2);
                     }
                 }
             }
@@ -714,7 +1020,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         };
         auto writeWindowFrame = [&](size_t index) {
             std::memcpy([frameA contents], window[index % 3].data(), canvasBytes);
-            writeCanvasFrame(frameA, false);
+            writeCanvasFrame(frameA, nil);
         };
 
         // Flow of pair q from frames q and q+1.
@@ -761,7 +1067,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             const size_t current = p % 3, previous = (p + 2) % 3, next = (p + 1) % 3;
             for (unsigned index = 0; index < opt.inserts; ++index) {
                 const float t = float(index + 1) / float(opt.inserts + 1);
-                const LearnedParams params{kCanvasWidth, kCanvasHeight, t, kLearnedAccelScale,
+                const LearnedParams params{kCanvasWidth, kCanvasHeight, t, accelScale,
                                            hasPrev ? 1u : 0u, hasNext ? 1u : 0u};
                 dispatch(synthesisPipeline, grid, [&] {
                     [encoder setBuffer:frameA offset:0 atIndex:0];
@@ -774,9 +1080,9 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBytes:&params length:sizeof(params) atIndex:7];
                 });
                 // Harmonic fill: quarter-resolution solve, nearest upsampling, full-resolution refinement.
-                const HarmonicScale scale{kCanvasWidth, kCanvasHeight, kLowWidth, kLowHeight, kHarmonicThreshold};
+                const HarmonicScale scale{kCanvasWidth, kCanvasHeight, kLowWidth, kLowHeight, harmThreshold};
                 const MTLSize lowGrid = MTLSizeMake(kLowWidth, kLowHeight, 1);
-                const HarmonicParams lowParams{kLowWidth, kLowHeight, kHarmonicThreshold};
+                const HarmonicParams lowParams{kLowWidth, kLowHeight, harmThreshold};
                 dispatch(harmonicDownPipeline, lowGrid, [&] {
                     [encoder setBuffer:synthesised offset:0 atIndex:0];
                     [encoder setBuffer:lowFixed offset:0 atIndex:1];
@@ -799,7 +1105,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBuffer:harmonicEven offset:0 atIndex:2];
                     [encoder setBytes:&scale length:sizeof(scale) atIndex:3];
                 });
-                const HarmonicParams harmonic{kCanvasWidth, kCanvasHeight, kHarmonicThreshold};
+                const HarmonicParams harmonic{kCanvasWidth, kCanvasHeight, harmThreshold};
                 id<MTLBuffer> source = harmonicEven;
                 for (unsigned iteration = 0; iteration < kHarmonicIterations; ++iteration) {
                     id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicOdd : harmonicEven;
@@ -821,12 +1127,15 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             const double tSynth = nowSeconds();
             finishComputeBatch(commandBuffer, encoder, cancellation);
             gProfile[3] += nowSeconds() - tSynth;
-            for (unsigned index = 0; index < opt.inserts; ++index) writeCanvasFrame(outputs[index], true);
+            for (unsigned index = 0; index < opt.inserts; ++index) {
+                writeCanvasFrame(outputs[index], classical ? classical->output(p, index) : nil);
+            }
         };
 
         // Frame 0 and the streaming loop.
         checkCancellation(cancellation);
         if (!readInto(0)) throw std::runtime_error("Input video contains no frames");
+        if (classical) classical->start(window[0].data(), cancellation);
         result.input_frames = 1;
         if (progress) progress(1, estimatedFrames);
         size_t last = 0;
@@ -837,6 +1146,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 checkCancellation(cancellation);
                 if (!readInto(last + 1)) break;
                 last++;
+                if (classical) classical->advance(window[last % 3].data(), cancellation);
                 result.input_frames++;
                 if (progress) progress(result.input_frames, estimatedFrames);
                 computeFlow(last - 1);
@@ -950,33 +1260,8 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         }
         if ((opt.method == Method::Learned || opt.method == Method::Hybrid) && width <= kCanvasWidth && height <= kCanvasHeight) {
             if (MLModel* model = loadLearnedModel(opt.model_path)) {
-                std::string partner;
-                if (opt.method == Method::Hybrid) {
-                    // Classical pass to a temporary file on disk, read back in step by the learned pass.
-                    partner = hybridPartnerPath(actualOutput);
-                    Options classical = opt;
-                    classical.method = Method::Classical;
-                    classical.reference_path.clear();
-                    classical.encoder = "libx264";
-                    classical.quality = "8";
-                    const Result classicalResult = interpolate_video(input, partner, classical, {}, cancellation);
-                    if (classicalResult.cancelled) {
-                        removeFile(partner);
-                        result = classicalResult;
-                        return result;
-                    }
-                    partner = existingPartnerPath(partner);
-                }
-                Result learnedResult;
-                try {
-                    learnedResult = runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
-                                               mp4Output, ffmpeg, opt, progress, cancellation, scorer, partner);
-                } catch (...) {
-                    removeFile(partner);
-                    throw;
-                }
-                removeFile(partner);
-                return learnedResult;
+                return runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
+                                  mp4Output, ffmpeg, opt, progress, cancellation, scorer, opt.method == Method::Hybrid);
             }
         }
         result = {width, height, fps, fps * (opt.inserts + 1), 0, 0, false};
@@ -990,92 +1275,10 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         if (!libraryPath) throw std::runtime_error("Could not find the Metal shader library in the app bundle");
         id<MTLLibrary> library = [device newLibraryWithURL:[NSURL fileURLWithPath:libraryPath] error:&error];
         if (!library) throw std::runtime_error(std::string("Could not load Metal library: ") + [[error localizedDescription] UTF8String]);
-
-        auto pipeline = [&](NSString* name) {
-            id<MTLFunction> function = [library newFunctionWithName:name];
-            if (!function) throw std::runtime_error(std::string("Metal shader function is missing: ") + [name UTF8String]);
-            id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:function error:&error];
-            if (!state) throw std::runtime_error(std::string("Could not create Metal pipeline: ") + [name UTF8String]);
-            return state;
-        };
-        id<MTLComputePipelineState> lumaPipeline = pipeline(@"luma_from_rgba");
-        id<MTLComputePipelineState> downsamplePipeline = pipeline(@"downsample_luma");
-        id<MTLComputePipelineState> gradientPipeline = pipeline(@"luma_gradient");
-        id<MTLComputePipelineState> blockMotionPipeline = pipeline(@"estimate_block_motion");
-        id<MTLComputePipelineState> blocksToFlowPipeline = pipeline(@"blocks_to_flow");
-        id<MTLComputePipelineState> upsamplePipeline = pipeline(@"upsample_flow");
-        id<MTLComputePipelineState> productsPipeline = pipeline(@"lk_products");
-        id<MTLComputePipelineState> boxPipeline = pipeline(@"box_filter");
-        id<MTLComputePipelineState> solvePipeline = pipeline(@"lk_solve");
-        id<MTLComputePipelineState> consistencyPipeline = pipeline(@"flow_consistency");
-        id<MTLComputePipelineState> warpPipeline = pipeline(@"make_middle");
         id<MTLCommandQueue> queue = [device newCommandQueue];
+        ClassicalEngine engine(device, library, queue, width, height, opt.inserts, classicalTuning(opt));
 
         const size_t bytes = size_t(width) * height * 4;
-        constexpr uint32_t block = kMotionBlock;
-
-        // Coarse-to-fine pyramid. Each level halves the resolution until the
-        // shorter side would drop below kMinPyramidSide. The block search at the
-        // coarsest level seeds a dense Lucas-Kanade flow that is refined level by
-        // level down to full resolution, so large motion is handled cheaply.
-        struct Level { uint32_t width, height, blocksX, blocksY; };
-        // Classical tuning. Defaults are the settings chosen by the sweep; the FB_* variables
-        // exist so the sweep can vary them without rebuilding.
-        const uint32_t minSide = envValue("FB_MINSIDE", kMinPyramidSide);
-        const unsigned lkIters = envValue("FB_LKITERS", kLkIterations);
-        const float photometric = envValue("FB_PHOTO", kPhotometricWeight);
-        const uint32_t compose = envValue("FB_COMPOSE", 2u);
-        const uint32_t fusion = envValue("FB_FUSION", 1u);
-        const float s0 = envValue("FB_S0", 4.0f);
-        const uint32_t shortSide = std::min(width, height);
-        size_t levelCount = 1;
-        while (levelCount < 6 && (shortSide >> levelCount) >= minSide) ++levelCount;
-        std::vector<Level> levels(levelCount);
-        for (size_t l = 0; l < levelCount; ++l) {
-            levels[l].width = l == 0 ? width : (levels[l - 1].width + 1) / 2;
-            levels[l].height = l == 0 ? height : (levels[l - 1].height + 1) / 2;
-            levels[l].blocksX = (levels[l].width + block - 1) / block;
-            levels[l].blocksY = (levels[l].height + block - 1) / block;
-        }
-        const size_t coarse = levelCount - 1;
-        const Level& coarsest = levels[coarse];
-        const size_t coarseBlocks = size_t(coarsest.blocksX) * coarsest.blocksY;
-
-        id<MTLBuffer> frameA = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> frameB = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-        std::vector<id<MTLBuffer>> middles;
-        for (unsigned index = 0; index < opt.inserts; ++index) {
-            middles.push_back([device newBufferWithLength:bytes options:MTLResourceStorageModeShared]);
-        }
-
-        // Per-level buffers. Flow and products are float2/float4 per pixel; the
-        // coarse block fields are float4 per block (vector x, vector y, error, unused).
-        auto makeBuffer = [&](size_t length) {
-            return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
-        };
-        std::vector<id<MTLBuffer>> lumaA, lumaB, gradA, gradB, flowF, flowG;
-        std::vector<id<MTLBuffer>> products, productsY, scratch, scratchY;
-        std::vector<id<MTLBuffer>> blockForward, blockBackward;
-        for (const Level& level : levels) {
-            const size_t pixels = size_t(level.width) * level.height;
-            lumaA.push_back(makeBuffer(pixels * sizeof(float)));
-            lumaB.push_back(makeBuffer(pixels * sizeof(float)));
-            gradA.push_back(makeBuffer(pixels * sizeof(float) * 2));
-            gradB.push_back(makeBuffer(pixels * sizeof(float) * 2));
-            flowF.push_back(makeBuffer(pixels * sizeof(float) * 2));
-            flowG.push_back(makeBuffer(pixels * sizeof(float) * 2));
-            products.push_back(makeBuffer(pixels * sizeof(float) * 4));
-            productsY.push_back(makeBuffer(pixels * sizeof(float)));
-            scratch.push_back(makeBuffer(pixels * sizeof(float) * 4));
-            scratchY.push_back(makeBuffer(pixels * sizeof(float)));
-            const size_t levelBlocks = size_t(level.blocksX) * level.blocksY;
-            blockForward.push_back(makeBuffer(levelBlocks * sizeof(float) * 4));
-            blockBackward.push_back(makeBuffer(levelBlocks * sizeof(float) * 4));
-        }
-        const size_t finePixels = size_t(width) * height;
-        id<MTLBuffer> errorForward = makeBuffer(finePixels * sizeof(float));
-        id<MTLBuffer> errorBackward = makeBuffer(finePixels * sizeof(float));
-
         temporaryOutput = temporaryOutputPath(actualOutput);
         removeFile(temporaryOutput);
         const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
@@ -1091,7 +1294,6 @@ Result interpolate_video(const std::string& input, const std::string& output, co
                 " -preset medium -crf " + quote(opt.quality) + " -pix_fmt yuv420p -f matroska ";
         }
         encodeCommand += quote(temporaryOutput);
-
         decoder = ChildPipe::start(decodeCommand, "r");
         encoder = ChildPipe::start(encodeCommand, "w");
         std::vector<uint8_t> frame(bytes);
@@ -1103,241 +1305,26 @@ Result interpolate_video(const std::string& input, const std::string& output, co
             result.output_frames++;
         };
 
-        // Each frame pair is encoded into one command buffer per phase, so the
-        // GPU is synchronised twice per pair rather than once per kernel.
-        id<MTLCommandBuffer> commandBuffer = nil;
-        id<MTLComputeCommandEncoder> commandEncoder = nil;
-        auto beginCommands = [&] {
-            commandBuffer = [queue commandBuffer];
-            commandEncoder = [commandBuffer computeCommandEncoder];
-            if (!commandBuffer || !commandEncoder) throw std::runtime_error("Could not create a Metal command encoder");
-        };
-        auto submitCommands = [&] {
-            finishComputeBatch(commandBuffer, commandEncoder, cancellation);
-            commandBuffer = nil;
-            commandEncoder = nil;
-        };
-        // Encodes one dispatch. The bind callback sets buffers and parameters.
-        auto dispatch = [&](id<MTLComputePipelineState> state, MTLSize grid, MTLSize group, const auto& bind) {
-            [commandEncoder setComputePipelineState:state];
-            bind();
-            [commandEncoder dispatchThreads:grid threadsPerThreadgroup:group];
-            [commandEncoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
-        };
-        const MTLSize tile = MTLSizeMake(8, 8, 1);
-
-        auto encodePyramid = [&](id<MTLBuffer> source, const std::vector<id<MTLBuffer>>& luma,
-                                 const std::vector<id<MTLBuffer>>& gradient) {
-            const ScaleParams toLuma{width, height, levels[0].width, levels[0].height};
-            dispatch(lumaPipeline, MTLSizeMake(levels[0].width, levels[0].height, 1), tile, [&] {
-                [commandEncoder setBuffer:source offset:0 atIndex:0];
-                [commandEncoder setBuffer:luma[0] offset:0 atIndex:1];
-                [commandEncoder setBytes:&toLuma length:sizeof(toLuma) atIndex:2];
-            });
-            for (size_t l = 1; l < levels.size(); ++l) {
-                const ScaleParams halve{levels[l - 1].width, levels[l - 1].height, levels[l].width, levels[l].height};
-                dispatch(downsamplePipeline, MTLSizeMake(levels[l].width, levels[l].height, 1), tile, [&] {
-                    [commandEncoder setBuffer:luma[l - 1] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:luma[l] offset:0 atIndex:1];
-                    [commandEncoder setBytes:&halve length:sizeof(halve) atIndex:2];
-                });
-            }
-            for (size_t l = 0; l < levels.size(); ++l) {
-                const ImageParams image{levels[l].width, levels[l].height};
-                dispatch(gradientPipeline, MTLSizeMake(levels[l].width, levels[l].height, 1), tile, [&] {
-                    [commandEncoder setBuffer:luma[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:gradient[l] offset:0 atIndex:1];
-                    [commandEncoder setBytes:&image length:sizeof(image) atIndex:2];
-                });
-            }
-        };
-
-        // Refines the dense flow of one level with Lucas-Kanade: builds the
-        // normal-equation terms, sums them over a window, and solves for an update.
-        auto refineLevel = [&](size_t l, id<MTLBuffer> source, id<MTLBuffer> target,
-                               id<MTLBuffer> sourceGradient, id<MTLBuffer> targetGradient, id<MTLBuffer> flow, unsigned iterations) {
-            const Level& level = levels[l];
-            const MTLSize grid = MTLSizeMake(level.width, level.height, 1);
-            const ImageParams image{level.width, level.height};
-            const BoxParams horizontal{level.width, level.height, kLkRadius, 0};
-            const BoxParams vertical{level.width, level.height, kLkRadius, 1};
-            for (unsigned iteration = 0; iteration < iterations; ++iteration) {
-                dispatch(productsPipeline, grid, tile, [&] {
-                    [commandEncoder setBuffer:source offset:0 atIndex:0];
-                    [commandEncoder setBuffer:target offset:0 atIndex:1];
-                    [commandEncoder setBuffer:sourceGradient offset:0 atIndex:2];
-                    [commandEncoder setBuffer:targetGradient offset:0 atIndex:3];
-                    [commandEncoder setBuffer:flow offset:0 atIndex:4];
-                    [commandEncoder setBuffer:products[l] offset:0 atIndex:5];
-                    [commandEncoder setBuffer:productsY[l] offset:0 atIndex:6];
-                    [commandEncoder setBytes:&image length:sizeof(image) atIndex:7];
-                });
-                dispatch(boxPipeline, grid, tile, [&] {
-                    [commandEncoder setBuffer:products[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:productsY[l] offset:0 atIndex:1];
-                    [commandEncoder setBuffer:scratch[l] offset:0 atIndex:2];
-                    [commandEncoder setBuffer:scratchY[l] offset:0 atIndex:3];
-                    [commandEncoder setBytes:&horizontal length:sizeof(horizontal) atIndex:4];
-                });
-                dispatch(boxPipeline, grid, tile, [&] {
-                    [commandEncoder setBuffer:scratch[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:scratchY[l] offset:0 atIndex:1];
-                    [commandEncoder setBuffer:products[l] offset:0 atIndex:2];
-                    [commandEncoder setBuffer:productsY[l] offset:0 atIndex:3];
-                    [commandEncoder setBytes:&vertical length:sizeof(vertical) atIndex:4];
-                });
-                dispatch(solvePipeline, grid, tile, [&] {
-                    [commandEncoder setBuffer:products[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:productsY[l] offset:0 atIndex:1];
-                    [commandEncoder setBuffer:flow offset:0 atIndex:2];
-                    [commandEncoder setBytes:&image length:sizeof(image) atIndex:3];
-                });
-            }
-        };
-
-        // Moves a flow field from a coarser level to the next finer one.
-        auto upsampleFlow = [&](id<MTLBuffer> source, size_t from, id<MTLBuffer> destination, size_t to) {
-            const ResizeParams resize{levels[from].width, levels[from].height, levels[to].width, levels[to].height};
-            dispatch(upsamplePipeline, MTLSizeMake(levels[to].width, levels[to].height, 1), tile, [&] {
-                [commandEncoder setBuffer:source offset:0 atIndex:0];
-                [commandEncoder setBuffer:destination offset:0 atIndex:1];
-                [commandEncoder setBytes:&resize length:sizeof(resize) atIndex:2];
-            });
-        };
-
-        // Phase 1 of a pair: pyramids, coarse-to-fine motion and consistency maps.
-        // At each level the flow inherited from the coarser level seeds a block
-        // search, which is then refined per pixel by Lucas-Kanade. The coarsest
-        // level searches the full radius because it has no prediction.
-        auto encodeAnalysis = [&] {
-            encodePyramid(frameB, lumaB, gradB);
-            for (size_t l = levels.size(); l-- > 0;) {
-                const Level& level = levels[l];
-                if (l < coarse) {
-                    upsampleFlow(flowF[l + 1], l + 1, flowF[l], l);
-                    upsampleFlow(flowG[l + 1], l + 1, flowG[l], l);
-                }
-                const bool predicted = l < coarse;
-                const MotionParams search{level.width, level.height, level.blocksX, level.blocksY, block,
-                                          predicted ? kBlockRefineRadius : opt.search_radius, kVectorPenalty,
-                                          predicted ? 1u : 0u};
-                const MTLSize blockGrid = MTLSizeMake(level.blocksX, level.blocksY, 1);
-                dispatch(blockMotionPipeline, blockGrid, tile, [&] {
-                    [commandEncoder setBuffer:lumaA[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:lumaB[l] offset:0 atIndex:1];
-                    [commandEncoder setBuffer:flowF[l] offset:0 atIndex:2];
-                    [commandEncoder setBuffer:blockForward[l] offset:0 atIndex:3];
-                    [commandEncoder setBytes:&search length:sizeof(search) atIndex:4];
-                });
-                dispatch(blockMotionPipeline, blockGrid, tile, [&] {
-                    [commandEncoder setBuffer:lumaB[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:lumaA[l] offset:0 atIndex:1];
-                    [commandEncoder setBuffer:flowG[l] offset:0 atIndex:2];
-                    [commandEncoder setBuffer:blockBackward[l] offset:0 atIndex:3];
-                    [commandEncoder setBytes:&search length:sizeof(search) atIndex:4];
-                });
-                const BlockFieldParams field{level.width, level.height, level.blocksX, level.blocksY, block};
-                dispatch(blocksToFlowPipeline, MTLSizeMake(level.width, level.height, 1), tile, [&] {
-                    [commandEncoder setBuffer:blockForward[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:flowF[l] offset:0 atIndex:1];
-                    [commandEncoder setBytes:&field length:sizeof(field) atIndex:2];
-                });
-                dispatch(blocksToFlowPipeline, MTLSizeMake(level.width, level.height, 1), tile, [&] {
-                    [commandEncoder setBuffer:blockBackward[l] offset:0 atIndex:0];
-                    [commandEncoder setBuffer:flowG[l] offset:0 atIndex:1];
-                    [commandEncoder setBytes:&field length:sizeof(field) atIndex:2];
-                });
-                refineLevel(l, lumaA[l], lumaB[l], gradA[l], gradB[l], flowF[l], lkIters);
-                refineLevel(l, lumaB[l], lumaA[l], gradB[l], gradA[l], flowG[l], lkIters);
-            }
-            const MTLSize fineGrid = MTLSizeMake(width, height, 1);
-            const ImageParams image{width, height};
-            dispatch(consistencyPipeline, fineGrid, tile, [&] {
-                [commandEncoder setBuffer:flowF[0] offset:0 atIndex:0];
-                [commandEncoder setBuffer:flowG[0] offset:0 atIndex:1];
-                [commandEncoder setBuffer:lumaA[0] offset:0 atIndex:2];
-                [commandEncoder setBuffer:lumaB[0] offset:0 atIndex:3];
-                [commandEncoder setBuffer:errorForward offset:0 atIndex:4];
-                [commandEncoder setBytes:&image length:sizeof(image) atIndex:5];
-                [commandEncoder setBytes:&photometric length:sizeof(photometric) atIndex:6];
-            });
-            dispatch(consistencyPipeline, fineGrid, tile, [&] {
-                [commandEncoder setBuffer:flowG[0] offset:0 atIndex:0];
-                [commandEncoder setBuffer:flowF[0] offset:0 atIndex:1];
-                [commandEncoder setBuffer:lumaB[0] offset:0 atIndex:2];
-                [commandEncoder setBuffer:lumaA[0] offset:0 atIndex:3];
-                [commandEncoder setBuffer:errorBackward offset:0 atIndex:4];
-                [commandEncoder setBytes:&image length:sizeof(image) atIndex:5];
-                [commandEncoder setBytes:&photometric length:sizeof(photometric) atIndex:6];
-            });
-        };
-
-        // Phase 2 of a pair: synthesise each intermediate frame.
-        auto encodeWarps = [&](bool hold) {
-            for (unsigned index = 1; index <= opt.inserts; ++index) {
-                const float time = float(index) / float(opt.inserts + 1);
-                const WarpParams warp{width, height, time, kConsistencyScale, hold ? 1u : 0u, compose, fusion, s0};
-                id<MTLBuffer> out = middles[index - 1];
-                dispatch(warpPipeline, MTLSizeMake(width, height, 1), MTLSizeMake(16, 16, 1), [&] {
-                    [commandEncoder setBuffer:frameA offset:0 atIndex:0];
-                    [commandEncoder setBuffer:frameB offset:0 atIndex:1];
-                    [commandEncoder setBuffer:flowF[0] offset:0 atIndex:2];
-                    [commandEncoder setBuffer:flowG[0] offset:0 atIndex:3];
-                    [commandEncoder setBuffer:errorForward offset:0 atIndex:4];
-                    [commandEncoder setBuffer:errorBackward offset:0 atIndex:5];
-                    [commandEncoder setBuffer:out offset:0 atIndex:6];
-                    [commandEncoder setBytes:&warp length:sizeof(warp) atIndex:7];
-                });
-            }
-        };
-
-        // Frame 0 is written unchanged; its pyramid seeds the first pair.
         checkCancellation(cancellation);
         if (!readFrame(decoder.stream(), frame, cancellation)) throw std::runtime_error("Input video contains no frames");
-        memcpy([frameA contents], frame.data(), bytes);
-        beginCommands();
-        encodePyramid(frameA, lumaA, gradA);
-        submitCommands();
+        engine.start(frame.data(), cancellation);
         result.input_frames++;
-        writeFrame([frameA contents]);
+        writeFrame(frame.data());
         if (progress) progress(result.input_frames, estimatedFrames);
-
         while (true) {
-            // This loop can run for hours on long videos. Metal's Objective-C
-            // APIs may return autoreleased command objects, so drain those
-            // temporaries after each source-frame pair instead of retaining
-            // them until the worker thread's outer autorelease pool drains.
             @autoreleasepool {
                 checkCancellation(cancellation);
                 if (!readFrame(decoder.stream(), frame, cancellation)) break;
                 checkCancellation(cancellation);
-                memcpy([frameB contents], frame.data(), bytes);
                 result.input_frames++;
                 if (progress) progress(result.input_frames, estimatedFrames);
-
-                beginCommands();
-                encodeAnalysis();
-                submitCommands();
-
-                // A pair that matches poorly at the coarsest level in both
-                // directions is a scene cut: blending unrelated images only
-                // produces ghosts, so the nearer frame is repeated instead.
-                const double matchError = 0.5 * (meanMotionError(blockForward[coarse], coarseBlocks) +
-                                                 meanMotionError(blockBackward[coarse], coarseBlocks));
-                checkCancellation(cancellation);
-                beginCommands();
-                encodeWarps(matchError > kSceneCutError);
-                submitCommands();
-
+                engine.advance(frame.data(), cancellation);
+                const size_t pair = engine.pairs() - 1;
                 for (unsigned index = 0; index < opt.inserts; ++index) {
                     checkCancellation(cancellation);
-                    writeFrame([middles[index] contents]);
+                    writeFrame([engine.output(pair, index) contents]);
                 }
-                writeFrame([frameB contents]);
-                memcpy([frameA contents], [frameB contents], bytes);
-                // The pyramids and gradients just built for frame B serve as frame A's next pair.
-                std::swap(lumaA, lumaB);
-                std::swap(gradA, gradB);
+                writeFrame(frame.data());
             }
         }
 

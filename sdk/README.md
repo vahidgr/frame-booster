@@ -53,7 +53,7 @@ The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the bin
 
 ## Hybrid
 
-`--hybrid` runs the learned pipeline and the classical pipeline on the same frames and averages each inserted frame. The classical pass writes a temporary file next to the output, which is read back in step and removed afterwards. Original frames are not changed. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. It takes about 15 s for 49 pairs, with the same flat memory as the learned pipeline.
+`--hybrid` runs the learned pipeline and the classical pipeline on the same frames, in memory, and averages each inserted frame. The classical pass is a per-pair engine that the learned loop calls directly, so no intermediate file is written. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. It takes about 13 s for 49 pairs, with peak memory of about 1.7 GB that does not grow with the video length.
 
 ## Accuracy
 

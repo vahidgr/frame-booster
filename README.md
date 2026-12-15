@@ -8,14 +8,14 @@ Three methods are available. The default is **hybrid**.
 
 | Method | What it does | PSNR, 49 inserted frames¹ | Time for 49 pairs² |
 |---|---|---|---|
-| Hybrid (default) | Averages the learned and classical results for each inserted frame | **27.76 dB** | about 15 s |
+| Hybrid (default) | Averages the learned and classical results for each inserted frame | **27.77 dB** | about 13 s |
 | Learned | RIFE v4 optical flow on Core ML, with an acceleration correction and harmonic occlusion fill | 27.10 dB | about 10 s |
 | Classical | Metal-only dense optical flow (binomial pyramid, Lucas-Kanade, inverse-variance fusion) | 27.27 dB | about 4 s |
 
 ¹ Measured on the first 4 seconds of a 2560×1440 test video: every other frame is kept, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR, odd frames only). Higher is better.
 ² On the same 1440p clip on an Apple Silicon Mac.
 
-The hybrid method is the best measured result that does not need the original frames at run time. It writes the classical pass to a temporary file beside the output while it runs, and deletes that file afterwards. Learned and classical runs keep memory use flat, at about 1.3 GB, whatever the length of the video.
+The hybrid method is the best measured result that does not need the original frames at run time. It runs the classical pipeline alongside the learned one, in memory, and averages each inserted frame. Memory use stays flat in the length of the video, at about 1.7 GB, and nothing is written to disk beyond the output.
 
 ## Requirements
 
@@ -44,7 +44,6 @@ The optional number after the files is the number of frames inserted between eac
 
 - The learned and hybrid methods need inputs no larger than 2560×1440. Larger inputs use the classical method.
 - Frame dimensions must be even, because the H.264 encoder requires it.
-- The hybrid method needs free disk space beside the output for its temporary file.
 - Measurements come from one test video. Fast motion, thin occluders and repetitive textures still produce artifacts.
 
 ## Repository layout

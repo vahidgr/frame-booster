@@ -238,7 +238,7 @@ struct ContentView: View {
         switch method {
         case 1: return "Faster and lighter on memory, with lower quality."
         case 0: return "Learned model only. Videos larger than 2560×1440 use the classical method."
-        default: return "Averages the learned and classical results. Best measured quality. Uses temporary disk space while it runs."
+        default: return "Averages the learned and classical results. Best measured quality. Uses about 0.4 GB more memory than the learned method."
         }
     }
 
