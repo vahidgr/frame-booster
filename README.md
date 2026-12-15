@@ -25,4 +25,4 @@ sdk/build/frame-booster-cli input.mp4 output.mp4
 
 The CLI accepts an optional insert count from 1 to 8. See [sdk/README.md](sdk/README.md) for the C++ API and additional details.
 
-The SDK selects MP4 for `.mp4` and `.m4v` output paths and Matroska for other extensions. MP4 output encodes audio as AAC and omits subtitles for compatibility; Matroska copies audio and subtitle streams. GPU work is deliberately serialized to limit resource use, so processing can be slow. The motion estimator is simple and may produce artifacts around fast motion, occlusions, or scene cuts.
+The SDK matches the output container to the input: MP4 inputs produce `.mp4` output and Matroska inputs produce `.mkv` output, adjusting the destination extension as needed. MP4 output encodes audio as AAC and omits subtitles for compatibility; Matroska copies audio and subtitle streams. GPU work is deliberately serialized to limit resource use, so processing can be slow. The motion estimator is simple and may produce artifacts around fast motion, occlusions, or scene cuts.

@@ -1,6 +1,6 @@
 # Frame Booster C++ SDK
 
-Frame Booster inserts intermediate frames using block motion estimation and pixel warping on an Apple Metal GPU. FFmpeg reads common video formats, including MP4. The SDK writes MP4 for `.mp4`/`.m4v` output paths and Matroska for other extensions.
+Frame Booster inserts intermediate frames using block motion estimation and pixel warping on an Apple Metal GPU. FFmpeg reads common video formats, including MP4. The SDK writes MP4 for MP4 inputs and Matroska for Matroska inputs, adjusting the destination extension to match.
 
 ## macOS app
 
@@ -28,7 +28,7 @@ The optional number is the count of frames inserted between each source pair (1â
 
 GPU work is submitted one Metal threadgroup at a time, and concurrent calls through the SDK are serialized. This reduces GPU load at the cost of processing speed. The optional progress callback receives the number of input frames processed and an estimated total; the total is zero when the input duration is unavailable. Pass a `CancellationToken` to `interpolate_video` and call `cancel()` from another thread to stop the operation. Canceled operations set `Result.cancelled` and discard their temporary output.
 
-For MP4 output, the SDK encodes audio as AAC and omits subtitles so the resulting file is broadly compatible. Matroska output copies available audio and subtitle streams.
+For MP4 input, the SDK encodes audio as AAC and omits subtitles so the resulting file is broadly compatible. Matroska input produces Matroska output and copies available audio and subtitle streams.
 
 ## C++ API
 

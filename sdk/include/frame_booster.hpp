@@ -39,7 +39,9 @@ using ProgressCallback = std::function<void(std::uint64_t frames_processed,
 
 // Set cancel() from another thread to stop the operation. A canceled result
 // has cancelled=true; incomplete output is discarded.
-// Output paths ending in .mp4 or .m4v create MP4 files; other paths create MKV.
+// MP4/MOV inputs create MP4 output; Matroska inputs create MKV output. The
+// destination filename's extension is adjusted to match the detected input
+// container.
 // Requires ffmpeg/ffprobe on PATH (or at the paths configured at build time).
 // macOS only: frame interpolation and motion search run on an Apple Metal GPU.
 Result interpolate_video(const std::string& input_path,

@@ -307,6 +307,11 @@ bool isMp4Path(const std::string& output) {
     return extension == ".mp4" || extension == ".m4v";
 }
 
+bool isMp4Format(const std::string& format) {
+    // ffprobe reports the MOV/MP4 family as a comma-separated format list.
+    return format.find("mp4") != std::string::npos || format.find("mov") == 0;
+}
+
 void finishComputeBatch(id<MTLCommandBuffer> commandBuffer, id<MTLComputeCommandEncoder> encoder,
                         const CancellationToken* cancellation) {
     [encoder endEncoding];
@@ -343,18 +348,20 @@ Result interpolate_video(const std::string& input, const std::string& output, co
     ChildPipe decoder;
     ChildPipe encoder;
     std::string temporaryOutput;
+    std::string actualOutput = output;
 
     try {
         checkCancellation(cancellation);
         const std::string ffmpeg = executable(FB_FFMPEG_PATH, "ffmpeg");
         const std::string ffprobe = executable(FB_FFPROBE_PATH, "ffprobe");
         const std::string probe = capture(
-            quote(ffprobe) + " -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration:format=duration -of default=noprint_wrappers=1 " + quote(input),
+            quote(ffprobe) + " -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,duration:format=duration,format_name -of default=noprint_wrappers=1 " + quote(input),
             cancellation);
 
         unsigned width = 0;
         unsigned height = 0;
         std::string frameRate;
+        std::string inputFormat;
         double duration = 0;
         std::istringstream lines(probe);
         std::string line;
@@ -366,11 +373,22 @@ Result interpolate_video(const std::string& input, const std::string& output, co
             if (key == "width") width = static_cast<unsigned>(std::stoul(value));
             else if (key == "height") height = static_cast<unsigned>(std::stoul(value));
             else if (key == "r_frame_rate") frameRate = value;
+            else if (key == "format_name") inputFormat = value;
             else if (key == "duration" && value != "N/A") {
                 try { duration = std::stod(value); } catch (...) { }
             }
         }
         if (!width || !height) throw std::runtime_error("Input has no readable video stream");
+
+        // Keep the destination name aligned with the source container. The SDK
+        // callers may still pass a generic or mismatched extension.
+        if (inputFormat.find("matroska") != std::string::npos) {
+            actualOutput = (std::filesystem::path(output).parent_path() /
+                (std::filesystem::path(output).stem().string() + ".mkv")).string();
+        } else if (isMp4Format(inputFormat)) {
+            actualOutput = (std::filesystem::path(output).parent_path() /
+                (std::filesystem::path(output).stem().string() + ".mp4")).string();
+        }
 
         const auto slash = frameRate.find('/');
         const double fps = slash == std::string::npos
@@ -407,9 +425,9 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         id<MTLBuffer> flowForward = [device newBufferWithLength:flowBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> flowBackward = [device newBufferWithLength:flowBytes options:MTLResourceStorageModeShared];
 
-        temporaryOutput = temporaryOutputPath(output);
+        temporaryOutput = temporaryOutputPath(actualOutput);
         removeFile(temporaryOutput);
-        const bool mp4Output = isMp4Path(output);
+        const bool mp4Output = isMp4Format(inputFormat) || (!inputFormat.empty() && isMp4Path(input));
         const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
             " -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgba -";
         std::string encodeCommand = quote(ffmpeg) + " -y -v error -f rawvideo -pixel_format rgba -video_size " +
@@ -542,7 +560,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         checkCancellation(cancellation);
 
         std::error_code renameError;
-        std::filesystem::rename(temporaryOutput, output, renameError);
+        std::filesystem::rename(temporaryOutput, actualOutput, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
         return result;
     } catch (const CancelledOperation&) {
