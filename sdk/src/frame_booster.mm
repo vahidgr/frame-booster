@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -371,6 +372,108 @@ void removeFile(const std::string& path) noexcept {
     std::filesystem::remove(path, ignored);
 }
 
+// Streams a reference video alongside the output and scores each output frame
+// against the reference frame with the same index. The per-frame metric is the
+// one in sdk/tools/eval_rgb.py: 8-bit RGB, MSE over all three channels, PSNR =
+// 10 log10(255^2 / MSE), and 99 dB when MSE is zero.
+class ReferenceScorer {
+public:
+    // Leaves the scorer disabled (has_psnr stays false) when the reference does
+    // not have the output's size. Throws if the reference cannot be probed.
+    void start(const std::string& ffmpeg, const std::string& ffprobe, const std::string& reference,
+               uint32_t width, uint32_t height, uint64_t spacing, const CancellationToken* cancellation) {
+        const std::string probe = capture(
+            quote(ffprobe) + " -v error -select_streams v:0 -show_entries stream=width,height -of default=noprint_wrappers=1 " + quote(reference),
+            cancellation);
+        uint64_t referenceWidth = 0;
+        uint64_t referenceHeight = 0;
+        std::istringstream lines(probe);
+        std::string line;
+        while (std::getline(lines, line)) {
+            const auto separator = line.find('=');
+            if (separator == std::string::npos) continue;
+            const auto key = line.substr(0, separator);
+            const auto value = line.substr(separator + 1);
+            try {
+                if (key == "width") referenceWidth = std::stoull(value);
+                else if (key == "height") referenceHeight = std::stoull(value);
+            } catch (...) { }
+        }
+        if (referenceWidth != width || referenceHeight != height) return;
+
+        width_ = width;
+        height_ = height;
+        spacing_ = spacing;
+        rgb_.assign(size_t(width) * height * 3, 0);
+        decoder_ = ChildPipe::start(quote(ffmpeg) + " -v error -i " + quote(reference) +
+                                    " -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgb24 -", "r");
+        enabled_ = true;
+    }
+
+    bool enabled() const noexcept { return enabled_; }
+
+    // Scores one output frame (tightly packed RGBA, output size) at output index
+    // `index`. Any frame the reference runs out before disables the comparison.
+    void add(const uint8_t* rgba, uint64_t index, const CancellationToken* cancellation) {
+        if (!enabled_) return;
+        if (!readFrame(decoder_.stream(), rgb_, cancellation)) {
+            enabled_ = false;
+            decoder_.terminate();
+            return;
+        }
+
+        uint64_t squaredError = 0;
+        for (uint32_t y = 0; y < height_; ++y) {
+            const uint8_t* source = rgba + size_t(y) * width_ * 4;
+            const uint8_t* reference = rgb_.data() + size_t(y) * width_ * 3;
+            for (uint32_t x = 0; x < width_; ++x) {
+                for (int c = 0; c < 3; ++c) {
+                    const int difference = int(source[x * 4 + c]) - int(reference[x * 3 + c]);
+                    squaredError += uint64_t(difference * difference);
+                }
+            }
+        }
+        const double samples = double(width_) * double(height_) * 3.0;
+        const double psnr = squaredError == 0
+            ? 99.0
+            : 10.0 * std::log10(255.0 * 255.0 / (double(squaredError) / samples));
+
+        sumAll_ += psnr;
+        countAll_++;
+        if (index % spacing_ != 0) {
+            sumInterpolated_ += psnr;
+            minInterpolated_ = countInterpolated_ == 0 ? psnr : std::min(minInterpolated_, psnr);
+            countInterpolated_++;
+        }
+    }
+
+    void finish(Result& result) noexcept {
+        decoder_.terminate();
+        if (!enabled_ || countInterpolated_ == 0) {
+            enabled_ = false;
+            return;
+        }
+        result.has_psnr = true;
+        result.psnr_mean_interpolated = sumInterpolated_ / double(countInterpolated_);
+        result.psnr_min_interpolated = minInterpolated_;
+        result.psnr_mean_all = sumAll_ / double(countAll_);
+    }
+
+private:
+    ChildPipe decoder_;
+    std::vector<uint8_t> rgb_;
+    uint32_t width_ = 0;
+    uint32_t height_ = 0;
+    // Output frames per source frame (inserts + 1). Index i is interpolated when i % spacing_ != 0.
+    uint64_t spacing_ = 1;
+    bool enabled_ = false;
+    double sumAll_ = 0;
+    double sumInterpolated_ = 0;
+    double minInterpolated_ = 0;
+    uint64_t countAll_ = 0;
+    uint64_t countInterpolated_ = 0;
+};
+
 } // namespace
 
 namespace {
@@ -458,7 +561,8 @@ void unpackModelOutputs(MLMultiArray* flow, MLMultiArray* mask, float* flowOut, 
 Result runLearned(MLModel* model, const std::string& input, const std::string& output,
                   uint32_t width, uint32_t height, double fps, const std::string& outputRate,
                   uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
-                  const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation) {
+                  const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation,
+                  ReferenceScorer& scorer) {
     Result result{width, height, fps, fps * (opt.inserts + 1), 0, 0, false, true};
     std::string temporaryOutput = temporaryOutputPath(output);
     ChildPipe decoder, encoder;
@@ -535,6 +639,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             if (fwrite(cropped.data(), 1, cropped.size(), encoder.stream()) != cropped.size() || fflush(encoder.stream()) != 0) {
                 throw std::runtime_error("Failed writing encoded frame");
             }
+            scorer.add(cropped.data(), result.output_frames, cancellation);
             result.output_frames++;
         };
         auto writeWindowFrame = [&](size_t index) {
@@ -642,6 +747,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         std::error_code renameError;
         std::filesystem::rename(temporaryOutput, output, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
+        scorer.finish(result);
         return result;
     } catch (const CancelledOperation&) {
         decoder.terminate();
@@ -728,10 +834,14 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         const std::string outputRate = std::to_string(outputNumerator) + "/" + rateDenominator;
         const uint64_t estimatedFrames = duration > 0 ? uint64_t(duration * fps + 0.5) : 0;
         const bool mp4Output = isMp4Format(inputFormat) || (!inputFormat.empty() && isMp4Path(input));
+        ReferenceScorer scorer;
+        if (!opt.reference_path.empty()) {
+            scorer.start(ffmpeg, ffprobe, opt.reference_path, width, height, uint64_t(opt.inserts) + 1, cancellation);
+        }
         if (opt.method == Method::Learned && width <= kCanvasWidth && height <= kCanvasHeight) {
             if (MLModel* model = loadLearnedModel()) {
                 return runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
-                                  mp4Output, ffmpeg, opt, progress, cancellation);
+                                  mp4Output, ffmpeg, opt, progress, cancellation, scorer);
             }
         }
         result = {width, height, fps, fps * (opt.inserts + 1), 0, 0, false};
@@ -846,6 +956,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
             if (fwrite(data, 1, bytes, encoder.stream()) != bytes || fflush(encoder.stream()) != 0) {
                 throw std::runtime_error("Failed writing encoded frame");
             }
+            scorer.add(static_cast<const uint8_t*>(data), result.output_frames, cancellation);
             result.output_frames++;
         };
 
@@ -1095,6 +1206,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         std::error_code renameError;
         std::filesystem::rename(temporaryOutput, actualOutput, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
+        scorer.finish(result);
         return result;
     } catch (const CancelledOperation&) {
         decoder.terminate();

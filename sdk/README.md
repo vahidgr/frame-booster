@@ -25,9 +25,12 @@ cmake --build sdk/build
 sdk/build/frame-booster-cli input.mp4 output.mp4
 sdk/build/frame-booster-cli input.mkv output.mkv 2
 sdk/build/frame-booster-cli --classical input.mkv output.mkv
+sdk/build/frame-booster-cli --reference truth.mkv input.mkv output.mkv
 ```
 
 The optional number is the count of frames inserted between each source pair (1–8). The default doubles the frame rate. `--classical` selects the Metal-only pipeline. The CLI prints which pipeline ran.
+
+`--reference REF` scores the output against a ground-truth video. Output frame i is compared with reference frame i, using 8-bit RGB PSNR as in `tools/eval_rgb.py`. The CLI prints the mean and minimum over the interpolated frames (`Options::reference_path` and `Result::psnr_*` in the C++ API). The comparison uses the decoded frames before they are encoded, so it measures interpolation only and reads higher than `eval_rgb.py` on the encoded file. The reference must match the output size and have at least as many frames, otherwise PSNR is skipped.
 
 The learned pipeline needs an input no larger than 2560×1440. Smaller inputs are padded to that canvas and cropped back. Larger inputs run the classical pipeline. Output dimensions must be even, because the H.264 encoder requires it.
 

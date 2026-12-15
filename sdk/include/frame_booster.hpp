@@ -22,6 +22,10 @@ struct Options {
     int search_radius = 12;
     std::string encoder = "libx264";
     std::string quality = "18";
+    // Optional ground-truth video. When set, each output frame is compared with
+    // the reference frame of the same index and PSNR is reported in Result.
+    // Empty disables the comparison.
+    std::string reference_path;
 };
 
 struct Result {
@@ -33,6 +37,16 @@ struct Result {
     std::uint64_t output_frames = 0;
     bool cancelled = false;
     bool learned = false;  // true when the learned pipeline produced the output
+
+    // Set only when a reference was given and it matched the output (same size,
+    // at least as many frames) and had at least one interpolated frame to score.
+    // RGB 8-bit PSNR per frame, PSNR = 10 log10(255^2 / MSE), capped at 99 dB
+    // for identical frames. The mean and minimum are over the interpolated
+    // frames, the mean over all compared frames is psnr_mean_all.
+    bool has_psnr = false;
+    double psnr_mean_interpolated = 0;
+    double psnr_min_interpolated = 0;
+    double psnr_mean_all = 0;
 };
 
 class CancellationToken {

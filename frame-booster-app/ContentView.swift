@@ -4,12 +4,14 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @State private var inputURL: URL?
+    @State private var referenceURL: URL?
     @State private var runner: FrameBoosterRunner?
     @State private var isProcessing = false
     @State private var isCancelling = false
     @State private var framesProcessed: UInt64 = 0
     @State private var estimatedTotalFrames: UInt64 = 0
     @State private var statusMessage = "Choose a video to get started."
+    @State private var psnrMessage: String?
     @State private var errorMessage: String?
     @State private var showingError = false
 
@@ -37,6 +39,25 @@ struct ContentView: View {
                 .padding(.vertical, 5)
             }
 
+            GroupBox("Reference video (optional)") {
+                HStack(spacing: 12) {
+                    Image(systemName: "checkmark.seal")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
+                    Text(referenceURL?.lastPathComponent ?? "None: PSNR is not computed")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    if referenceURL != nil {
+                        Button("Clear", action: clearReference)
+                            .disabled(isProcessing)
+                    }
+                    Button("Choose reference (optional)", action: chooseReference)
+                        .disabled(isProcessing)
+                }
+                .padding(.vertical, 5)
+            }
+
             if isProcessing {
                 VStack(alignment: .leading, spacing: 8) {
                     if estimatedTotalFrames > 0 {
@@ -56,10 +77,16 @@ struct ContentView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             } else {
-                Text(statusMessage)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(statusMessage)
+                        .lineLimit(2)
+                    if let psnrMessage {
+                        Text(psnrMessage)
+                            .lineLimit(2)
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
             }
 
             HStack {
@@ -93,6 +120,25 @@ struct ContentView: View {
         errorMessage = nil
     }
 
+    private func chooseReference() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a reference video"
+        panel.message = "Optional. Select the ground-truth video. Its frames are compared with the export frame by frame."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.movie] + ["mkv", "mp4"].compactMap { UTType(filenameExtension: $0) }
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        referenceURL = url
+        psnrMessage = nil
+    }
+
+    private func clearReference() {
+        referenceURL = nil
+        psnrMessage = nil
+    }
+
     private func chooseDestinationAndExport() {
         guard let inputURL else { return }
 
@@ -109,32 +155,36 @@ struct ContentView: View {
         let outputURL = outputExtension == "mkv" || outputExtension == "mp4"
             ? selectedOutputURL
             : selectedOutputURL.appendingPathExtension("mkv")
-        startExport(inputURL: inputURL, outputURL: outputURL)
+        startExport(inputURL: inputURL, outputURL: outputURL, referenceURL: referenceURL)
     }
 
-    private func startExport(inputURL: URL, outputURL: URL) {
+    private func startExport(inputURL: URL, outputURL: URL, referenceURL: URL?) {
         isProcessing = true
         isCancelling = false
         framesProcessed = 0
         estimatedTotalFrames = 0
         statusMessage = "Preparing export…"
         errorMessage = nil
+        psnrMessage = nil
 
         let inputAccess = inputURL.startAccessingSecurityScopedResource()
         let outputAccess = outputURL.startAccessingSecurityScopedResource()
+        let referenceAccess = referenceURL?.startAccessingSecurityScopedResource() ?? false
 
         let jobRunner = FrameBoosterRunner()
         runner = jobRunner
         jobRunner.processInputPath(
             inputURL.path,
             outputPath: outputURL.path,
+            referencePath: referenceURL?.path,
             progress: { processed, total in
                 framesProcessed = processed
                 estimatedTotalFrames = total
             },
-            completion: { cancelled, message in
+            completion: { cancelled, message, psnr in
                 if inputAccess { inputURL.stopAccessingSecurityScopedResource() }
                 if outputAccess { outputURL.stopAccessingSecurityScopedResource() }
+                if referenceAccess { referenceURL?.stopAccessingSecurityScopedResource() }
 
                 isProcessing = false
                 isCancelling = false
@@ -147,9 +197,22 @@ struct ContentView: View {
                     showingError = true
                 } else {
                     statusMessage = "Saved to \(outputURL.path)."
+                    if let psnr {
+                        psnrMessage = psnrText(psnr)
+                    } else if referenceURL != nil {
+                        psnrMessage = "PSNR not computed: the reference must have the same size as the output and at least as many frames."
+                    }
                 }
             }
         )
+    }
+
+    private func psnrText(_ psnr: [String: NSNumber]) -> String? {
+        guard let mean = psnr["meanInterpolated"]?.doubleValue,
+              let minimum = psnr["minInterpolated"]?.doubleValue,
+              let overall = psnr["meanAll"]?.doubleValue else { return nil }
+        return String(format: "PSNR (interpolated frames vs reference): %.2f dB, min %.2f dB (all frames: %.2f dB)",
+                      mean, minimum, overall)
     }
 
     private func cancelExport() {
