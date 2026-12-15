@@ -535,23 +535,29 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         if (progress) progress(result.input_frames, estimatedFrames);
 
         while (true) {
-            checkCancellation(cancellation);
-            if (!readFrame(decoder.stream(), frame, cancellation)) break;
-            checkCancellation(cancellation);
-            memcpy([frameB contents], frame.data(), bytes);
-            result.input_frames++;
-            if (progress) progress(result.input_frames, estimatedFrames);
-            search(frameA, frameB, flowForward);
-            search(frameB, frameA, flowBackward);
-
-            for (unsigned index = 1; index <= opt.inserts; ++index) {
+            // This loop can run for hours on long videos. Metal's Objective-C
+            // APIs may return autoreleased command objects, so drain those
+            // temporaries after each source-frame pair instead of retaining
+            // them until the worker thread's outer autorelease pool drains.
+            @autoreleasepool {
                 checkCancellation(cancellation);
-                const float time = float(index) / float(opt.inserts + 1);
-                makeMiddleFrames(time);
-                writeFrame([middle contents]);
+                if (!readFrame(decoder.stream(), frame, cancellation)) break;
+                checkCancellation(cancellation);
+                memcpy([frameB contents], frame.data(), bytes);
+                result.input_frames++;
+                if (progress) progress(result.input_frames, estimatedFrames);
+                search(frameA, frameB, flowForward);
+                search(frameB, frameA, flowBackward);
+
+                for (unsigned index = 1; index <= opt.inserts; ++index) {
+                    checkCancellation(cancellation);
+                    const float time = float(index) / float(opt.inserts + 1);
+                    makeMiddleFrames(time);
+                    writeFrame([middle contents]);
+                }
+                writeFrame([frameB contents]);
+                memcpy([frameA contents], [frameB contents], bytes);
             }
-            writeFrame([frameB contents]);
-            memcpy([frameA contents], [frameB contents], bytes);
         }
 
         checkCancellation(cancellation);
