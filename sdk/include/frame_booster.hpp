@@ -13,7 +13,7 @@ namespace framebooster {
 enum class Method { Learned, Classical, Hybrid };  // Hybrid averages the learned and classical results
 
 struct Options {
-    Method method = Method::Learned;
+    Method method = Method::Hybrid;  // best measured method without the ground truth
     // Path to the Core ML model (.mlmodelc or .mlpackage). Empty uses the build-time default.
     std::string model_path;
     // Number of evenly spaced frames to insert between each source pair.

@@ -28,7 +28,7 @@ sdk/build/frame-booster-cli --classical input.mkv output.mkv
 sdk/build/frame-booster-cli --reference truth.mkv input.mkv output.mkv
 ```
 
-The optional number is the count of frames inserted between each source pair (1–8). The default doubles the frame rate. The method is chosen with one flag: `--classical` (Metal only), `--hybrid` (learned and classical averaged), or none for the learned pipeline. `--model PATH` overrides the Core ML model. The CLI prints which pipeline ran.
+The optional number is the count of frames inserted between each source pair (1–8). The default doubles the frame rate. The default is `--hybrid`, the best measured method that does not use the ground truth. `--learned` runs only the learned pipeline and `--classical` only the Metal pipeline. `--model PATH` overrides the Core ML model. The CLI prints which pipeline ran.
 
 `--reference REF` scores the output against a ground-truth video. Output frame i is compared with reference frame i, using 8-bit RGB PSNR as in `tools/eval_rgb.py`. The CLI prints the mean and minimum over the interpolated frames (`Options::reference_path` and `Result::psnr_*` in the C++ API). The comparison uses the decoded frames before they are encoded, so it measures interpolation only and reads higher than `eval_rgb.py` on the encoded file. The reference must match the output size and have at least as many frames, otherwise PSNR is skipped.
 
@@ -59,7 +59,7 @@ The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the bin
 
 Interpolation can only be measured against frames that exist. Take a clip, keep every other frame, interpolate back to the original rate, and compare the restored odd frames with the originals. `sdk/tools/measure_accuracy.sh` does this and reports luma PSNR. The table uses RGB PSNR from `sdk/tools/eval_rgb.py` on the odd frames, which reads about 0.3 dB lower.
 
-| Clip (4 s and 3 s segments of the test video) | Classical | Learned (default) | Hybrid |
+| Clip (4 s and 3 s segments of the test video) | Classical | Learned | Hybrid (default) |
 |---|---|---|---|
 | Clip 1 (0–4 s, 49 frames) | 27.27 dB | 27.10 dB | **27.76 dB** |
 | Clip 2 (4–7 s, 37 frames) | — | 27.00 dB | — |

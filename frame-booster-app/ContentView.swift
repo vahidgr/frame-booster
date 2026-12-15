@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var inputURL: URL?
     @State private var referenceURL: URL?
-    @State private var method = 0  // 0 learned, 1 classical, 2 hybrid
+    @State private var method = 2  // 0 learned, 1 classical, 2 hybrid (default)
     @State private var runner: FrameBoosterRunner?
     @State private var isProcessing = false
     @State private var isCancelling = false
@@ -62,9 +62,9 @@ struct ContentView: View {
             GroupBox("Method") {
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Method", selection: $method) {
+                        Text("Hybrid").tag(2)
                         Text("Learned").tag(0)
                         Text("Classical").tag(1)
-                        Text("Hybrid").tag(2)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -237,16 +237,16 @@ struct ContentView: View {
     private var methodDescription: String {
         switch method {
         case 1: return "Faster and lighter on memory, with lower quality."
-        case 2: return "Averages the learned and classical results. Best measured quality; uses some disk space while it runs."
-        default: return "Best single-method quality. Videos larger than 2560×1440 use the classical method."
+        case 0: return "Learned model only. Videos larger than 2560×1440 use the classical method."
+        default: return "Averages the learned and classical results. Best measured quality. Uses temporary disk space while it runs."
         }
     }
 
     private func methodName(_ method: Int) -> String {
         switch method {
         case 1: return "Method: classical."
-        case 2: return "Method: hybrid (learned and classical averaged)."
-        default: return "Method: learned (RIFE)."
+        case 0: return "Method: learned (RIFE)."
+        default: return "Method: hybrid (learned and classical averaged)."
         }
     }
 

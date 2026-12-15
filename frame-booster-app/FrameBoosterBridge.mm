@@ -29,7 +29,7 @@
     [self processInputPath:inputPath
                 outputPath:outputPath
              referencePath:nil
-                    method:0
+                    method:2
                   progress:progress
                 completion:^(BOOL cancelled, NSString *errorMessage, NSDictionary<NSString *, NSNumber *> *info) {
                     completionHandler(cancelled, errorMessage);
@@ -63,9 +63,9 @@
             framebooster::Options options;
             options.reference_path = reference;
             switch (method) {
+                case 0: options.method = framebooster::Method::Learned; break;
                 case 1: options.method = framebooster::Method::Classical; break;
-                case 2: options.method = framebooster::Method::Hybrid; break;
-                default: options.method = framebooster::Method::Learned; break;
+                default: options.method = framebooster::Method::Hybrid; break;
             }
             options.model_path = model;
             const auto result = framebooster::interpolate_video(input.UTF8String, output.UTF8String, options, callback, cancellationToken.get());
