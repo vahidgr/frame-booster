@@ -8,8 +8,8 @@ Three methods are available. The default is **hybrid**.
 
 | Method | What it does | PSNR, 49 inserted frames¹ | Time for 49 pairs² |
 |---|---|---|---|
-| Hybrid (default) | Averages the learned and classical results for each inserted frame | **27.77 dB** | about 13 s |
-| Learned | RIFE v4 optical flow on Core ML, with an acceleration correction and harmonic occlusion fill | 27.10 dB | about 10 s |
+| Hybrid (default) | Averages the learned and classical results for each inserted frame | **27.81 dB** | about 10 s |
+| Learned | RIFE v4 optical flow on Core ML, with an acceleration correction and harmonic occlusion fill | 27.09 dB | about 9 s |
 | Classical | Metal-only dense optical flow (binomial pyramid, Lucas-Kanade, inverse-variance fusion) | 27.27 dB | about 4 s |
 
 ¹ Measured on the first 4 seconds of a 2560×1440 test video: every other frame is kept, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR, odd frames only). Higher is better.

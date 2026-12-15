@@ -564,3 +564,17 @@ kernel void harmonic_upsample(device const float4* low [[buffer(0)]],
     const uint ly = min(gid.y / 4, p.lowHeight - 1);
     out[i] = float4(low[ly * p.lowWidth + lx].xyz, full[i].w);
 }
+
+// Averages two 8-bit RGBA canvases into the first one (in place is safe: each thread touches one pixel).
+kernel void average_rgba(device uchar4* a [[buffer(0)]],
+                         device const uchar4* b [[buffer(1)]],
+                         device uchar4* out [[buffer(2)]],
+                         constant ImageParams& p [[buffer(3)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.width || gid.y >= p.height) return;
+    const uint i = gid.y * p.width + gid.x;
+    const uchar4 x = a[i];
+    const uchar4 y = b[i];
+    out[i] = uchar4(uchar((uint(x.r) + uint(y.r) + 1) / 2), uchar((uint(x.g) + uint(y.g) + 1) / 2),
+                    uchar((uint(x.b) + uint(y.b) + 1) / 2), 255);
+}

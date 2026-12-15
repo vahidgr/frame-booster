@@ -43,7 +43,7 @@ For MP4 input, the SDK encodes audio as AAC and omits subtitles. Matroska input 
 1. **Flow.** The RIFE v4 IFNet (Core ML, FP16) predicts the bidirectional flows from the middle frame to each source frame, plus a blending mask. Its pyramid scales are 8, 4, 2, which suit 1440p. The model is 4.6 MB.
 2. **Acceleration.** Each pair's flow comes with the flows of its neighbours. The estimated acceleration `a = F[k-1] − F[k+1]` corrects the straight-line assumption by `0.5 · a · (t − t²)/2`. This is the quadratic-motion correction, at half strength.
 3. **Synthesis.** Both frames are warped along their flows, scaled to the requested time `t`. The learned mask blends them.
-4. **Harmonic fill.** Pixels whose two warps disagree by more than 40 levels are treated as occluded. They are filled by Jacobi iterations of Laplace's equation, from the reliable boundary. The fill is solved first on a quarter-resolution grid (120 iterations), then refined at full resolution (40 iterations).
+4. **Harmonic fill.** Pixels whose two warps disagree by more than 40 levels are treated as occluded. They are filled by Jacobi iterations of Laplace's equation, from the reliable boundary. The fill is solved first on a quarter-resolution grid (15 iterations), then refined at full resolution (5 iterations). Measured against 120 and 40 iterations, the shorter schedule is 15% faster for the same quality; 30 low-resolution and no full-resolution iterations drop to 26.5 dB.
 
 ## Classical pipeline
 
@@ -53,7 +53,7 @@ The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the bin
 
 ## Hybrid
 
-`--hybrid` runs the learned pipeline and the classical pipeline on the same frames, in memory, and averages each inserted frame. The classical pass is a per-pair engine that the learned loop calls directly, so no intermediate file is written. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. It takes about 13 s for 49 pairs, with peak memory of about 1.7 GB that does not grow with the video length.
+`--hybrid` runs the learned pipeline and the classical pipeline on the same frames, in memory, and averages each inserted frame. The classical pass is a per-pair engine that the learned loop calls directly, so no intermediate file is written. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. The classical pass runs on a worker thread while the model runs, and the blend runs on the GPU. It takes about 10 s for 49 pairs, with peak memory of about 1.7 GB that does not grow with the video length.
 
 ## Accuracy
 
@@ -61,12 +61,12 @@ Interpolation can only be measured against frames that exist. Take a clip, keep 
 
 | Clip (4 s and 3 s segments of the test video) | Classical | Learned | Hybrid (default) |
 |---|---|---|---|
-| Clip 1 (0–4 s, 49 frames) | 27.27 dB | 27.10 dB | **27.76 dB** |
+| Clip 1 (0–4 s, 49 frames) | 27.27 dB | 27.09 dB | **27.81 dB** |
 | Clip 2 (4–7 s, 37 frames) | — | 27.00 dB | — |
 
 Reference points on clip 1: ffmpeg's `minterpolate` (motion-compensated) scored 24.1 dB, and a plain cross-fade 25.2 dB in luma PSNR. The original frames pass through the same encode and score about 49 dB. A synthetic exact-translation check reaches 42.5 dB, so the synthesis stage is sound and the remaining error comes from real motion.
 
-Runtime on the 1440p clip with the learned pipeline: about 0.2 s per pair, 10.5 s for 49 pairs, with peak memory of about 1.3 GB that does not grow with the length of the video. The model runs on the GPU alone, which measured about 2x faster than automatic placement. Two environment variables are for benchmarking only: `FB_PROFILE=1` prints per-stage timings, and `FB_COMPUTE_UNITS` (`gpu`, `cpu`, `ane`, or `all`) selects the Core ML compute units. The classical pipeline takes about 5 s for the same clip.
+Runtime on the 1440p clip with the learned pipeline: about 0.18 s per pair, 8.6 s for 49 pairs, with peak memory of about 1.3 GB that does not grow with the length of the video. The model runs on the GPU alone, which measured about 2x faster than automatic placement. Two environment variables are for benchmarking only: `FB_PROFILE=1` prints per-stage timings, and `FB_COMPUTE_UNITS` (`gpu`, `cpu`, `ane`, or `all`) selects the Core ML compute units. The classical pipeline takes about 5 s for the same clip.
 
 Settings from the sweep on clip 1 (RGB PSNR):
 

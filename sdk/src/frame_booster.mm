@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <poll.h>
@@ -803,14 +804,15 @@ private:
 ClassicalTuning classicalTuning(const Options& opt) {
     return ClassicalTuning{envValue("FB_MINSIDE", kMinPyramidSide), envValue("FB_COMPOSE", 2u),
                            envValue("FB_FUSION", 1u), envValue("FB_LKITERS", kLkIterations),
-                           envValue("FB_PHOTO", kPhotometricWeight), envValue("FB_S0", 4.0f), opt.search_radius};
+                           envValue("FB_PHOTO", kPhotometricWeight), envValue("FB_S0", 4.0f),
+                           envValue("FB_RADIUS", opt.search_radius)};
 }
 
 // Learned pipeline: RIFE v4 flows from a Core ML model, then Metal synthesis.
 // ---------------------------------------------------------------------------
 
 constexpr uint32_t kCanvasWidth = 2560;
-double gProfile[4] = {0, 0, 0, 0};  // prepare, model, unpack, synthesis (seconds)
+double gProfile[7] = {0, 0, 0, 0, 0, 0, 0};  // prepare, model, unpack, synthesis, classical, write, prepare-both (seconds)
 inline double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 constexpr uint32_t kCanvasHeight = 1440;
 // Strength of the acceleration correction. 0.5 was the best setting in the
@@ -818,8 +820,8 @@ constexpr uint32_t kCanvasHeight = 1440;
 constexpr float kLearnedAccelScale = 0.5f;
 // Warp disagreement, in 8-bit levels, above which a pixel is filled harmonically.
 constexpr float kHarmonicThreshold = 40.0f;
-constexpr unsigned kHarmonicIterations = 40;   // full-resolution refinement after the quarter-resolution solve
-constexpr unsigned kLowHarmonicIterations = 120;  // quarter-resolution solve
+constexpr unsigned kHarmonicIterations = 5;  // full-resolution refinement after the quarter-resolution solve
+constexpr unsigned kLowHarmonicIterations = 15;  // quarter-resolution solve
 constexpr uint32_t kLowWidth = kCanvasWidth / 4;
 constexpr uint32_t kLowHeight = kCanvasHeight / 4;
 
@@ -919,6 +921,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
     // Post-processing settings. Defaults are the tuned values; FB_ACCEL and FB_HARM override them for experiments.
     const float accelScale = envValue("FB_ACCEL", kLearnedAccelScale);
     const float harmThreshold = envValue("FB_HARM", kHarmonicThreshold);
+    const unsigned harmLow = envValue("FB_HLOW", kLowHarmonicIterations);
+    const unsigned harmFull = envValue("FB_HFULL", kHarmonicIterations);
     std::string temporaryOutput = temporaryOutputPath(output);
     ChildPipe decoder, encoder;
     try {
@@ -959,6 +963,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         id<MTLComputePipelineState> rgbaPipeline = pipeline(@"to_rgba");
         id<MTLComputePipelineState> harmonicDownPipeline = pipeline(@"harmonic_downsample");
         id<MTLComputePipelineState> harmonicUpPipeline = pipeline(@"harmonic_upsample");
+        id<MTLComputePipelineState> averagePipeline = pipeline(@"average_rgba");
         id<MTLCommandQueue> queue = [device newCommandQueue];
         std::unique_ptr<ClassicalEngine> classical;
         if (classicalBlend) {
@@ -998,6 +1003,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         // partnerBuffer: average the crop with this canvas buffer (inserted frames only). Original
         // frames pass through unchanged.
         auto writeCanvasFrame = [&](id<MTLBuffer> buffer, id<MTLBuffer> partnerBuffer) {
+            const double tWrite = nowSeconds();
             const uint8_t* source = static_cast<const uint8_t*>([buffer contents]);
             for (uint32_t y = 0; y < height; ++y) {
                 std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * kCanvasWidth * 4, size_t(width) * 4);
@@ -1017,6 +1023,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             }
             scorer.add(cropped.data(), result.output_frames, cancellation);
             result.output_frames++;
+            gProfile[5] += nowSeconds() - tWrite;
         };
         auto writeWindowFrame = [&](size_t index) {
             std::memcpy([frameA contents], window[index % 3].data(), canvasBytes);
@@ -1028,8 +1035,10 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             @autoreleasepool {
                 const double t0model = nowSeconds();
                 // Planar inputs are rebuilt per pair rather than cached, which saves about 130 MB of RAM.
+                const double tPrep = nowSeconds();
                 MLMultiArray* img0 = makeModelInput(window[q % 3].data());
                 MLMultiArray* img1 = makeModelInput(window[(q + 1) % 3].data());
+                gProfile[6] += nowSeconds() - tPrep;
                 NSDictionary* features = @{@"img0": img0, @"img1": img1};
                 NSError* error = nil;
                 MLDictionaryFeatureProvider* provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:features error:&error];
@@ -1089,7 +1098,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBytes:&scale length:sizeof(scale) atIndex:2];
                 });
                 id<MTLBuffer> lowSource = lowFixed;
-                for (unsigned iteration = 0; iteration < kLowHarmonicIterations; ++iteration) {
+                for (unsigned iteration = 0; iteration < harmLow; ++iteration) {
                     id<MTLBuffer> target = (iteration % 2 == 0) ? lowEven : lowOdd;
                     dispatch(harmonicPipeline, lowGrid, [&] {
                         [encoder setBuffer:lowFixed offset:0 atIndex:0];
@@ -1107,7 +1116,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 });
                 const HarmonicParams harmonic{kCanvasWidth, kCanvasHeight, harmThreshold};
                 id<MTLBuffer> source = harmonicEven;
-                for (unsigned iteration = 0; iteration < kHarmonicIterations; ++iteration) {
+                for (unsigned iteration = 0; iteration < harmFull; ++iteration) {
                     id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicOdd : harmonicEven;
                     dispatch(harmonicPipeline, grid, [&] {
                         [encoder setBuffer:synthesised offset:0 atIndex:0];
@@ -1123,12 +1132,22 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     const ImageParams image{kCanvasWidth, kCanvasHeight};
                     [encoder setBytes:&image length:sizeof(image) atIndex:2];
                 });
+                if (classical) {
+                    // Hybrid: average the learned frame with the classical frame, on the GPU.
+                    dispatch(averagePipeline, grid, [&] {
+                        [encoder setBuffer:outputs[index] offset:0 atIndex:0];
+                        [encoder setBuffer:classical->output(p, index) offset:0 atIndex:1];
+                        [encoder setBuffer:outputs[index] offset:0 atIndex:2];
+                        const ImageParams image{kCanvasWidth, kCanvasHeight};
+                        [encoder setBytes:&image length:sizeof(image) atIndex:3];
+                    });
+                }
             }
             const double tSynth = nowSeconds();
             finishComputeBatch(commandBuffer, encoder, cancellation);
             gProfile[3] += nowSeconds() - tSynth;
             for (unsigned index = 0; index < opt.inserts; ++index) {
-                writeCanvasFrame(outputs[index], classical ? classical->output(p, index) : nil);
+                writeCanvasFrame(outputs[index], nil);
             }
         };
 
@@ -1139,6 +1158,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         result.input_frames = 1;
         if (progress) progress(1, estimatedFrames);
         size_t last = 0;
+        const bool overlap = envValue("FB_OVERLAP", 1u) != 0;
         while (true) {
             // Drain Objective-C temporaries (Core ML and Metal objects) every frame; without this
             // pool they accumulate for the whole video and memory grows with its length.
@@ -1146,10 +1166,22 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 checkCancellation(cancellation);
                 if (!readInto(last + 1)) break;
                 last++;
-                if (classical) classical->advance(window[last % 3].data(), cancellation);
                 result.input_frames++;
                 if (progress) progress(result.input_frames, estimatedFrames);
-                computeFlow(last - 1);
+                // The classical pass and the model prediction for this pair are independent. They run
+                // concurrently (classical on a worker thread) unless FB_OVERLAP=0 selects the sequential order.
+                const double tCl = nowSeconds();
+                if (classical && overlap) {
+                    std::future<void> classicalPending = std::async(std::launch::async, [&, frameIndex = last] {
+                        @autoreleasepool { classical->advance(window[frameIndex % 3].data(), cancellation); }
+                    });
+                    computeFlow(last - 1);
+                    classicalPending.get();
+                } else {
+                    if (classical) classical->advance(window[last % 3].data(), cancellation);
+                    computeFlow(last - 1);
+                }
+                gProfile[4] += nowSeconds() - tCl;
                 if (last >= 2) synthesisePair(last - 2, last);
             }
         }
@@ -1163,7 +1195,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         if (!decoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video decoding failed");
         if (!encoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video encoding failed");
         checkCancellation(cancellation);
-        if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs model %.2fs unpack %.2fs synthesis %.2fs\n", gProfile[0], gProfile[1], gProfile[2], gProfile[3]);
+        if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs (input planes %.2fs) model %.2fs unpack %.2fs synthesis %.2fs classical %.2fs write+blend %.2fs\n", gProfile[0], gProfile[6], gProfile[1], gProfile[2], gProfile[3], gProfile[4], gProfile[5]);
         std::error_code renameError;
         std::filesystem::rename(temporaryOutput, output, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
