@@ -10,6 +10,13 @@ int main(int argc,char** argv) {
     framebooster::Options options;
     for(auto it=args.begin(); it!=args.end();) {
         if(*it=="--classical") { options.method=framebooster::Method::Classical; it=args.erase(it); }
+        else if(*it=="--hybrid") { options.method=framebooster::Method::Hybrid; it=args.erase(it); }
+        else if(*it=="--model") {
+            auto value=std::next(it);
+            if(value==args.end()) { std::cerr<<"frame-booster: --model needs a path\n"; return 2; }
+            options.model_path=*value;
+            it=args.erase(it, std::next(value));
+        }
         else if(*it=="--reference") {
             auto value=std::next(it);
             if(value==args.end()) { std::cerr<<"frame-booster: --reference needs a file\n"; return 2; }
@@ -18,7 +25,7 @@ int main(int argc,char** argv) {
         }
         else ++it;
     }
-    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--classical] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
+    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--classical|--hybrid] [--model PATH] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
     try {
         if(args.size()==3) options.inserts=std::stoul(args[2]);
         auto r=framebooster::interpolate_video(args[0],args[1],options);

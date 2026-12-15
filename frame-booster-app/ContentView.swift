@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var inputURL: URL?
     @State private var referenceURL: URL?
+    @State private var method = 0  // 0 learned, 1 classical, 2 hybrid
     @State private var runner: FrameBoosterRunner?
     @State private var isProcessing = false
     @State private var isCancelling = false
@@ -54,6 +55,23 @@ struct ContentView: View {
                     }
                     Button("Choose reference (optional)", action: chooseReference)
                         .disabled(isProcessing)
+                }
+                .padding(.vertical, 5)
+            }
+
+            GroupBox("Method") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Method", selection: $method) {
+                        Text("Learned").tag(0)
+                        Text("Classical").tag(1)
+                        Text("Hybrid").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(isProcessing)
+                    Text(methodDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 5)
             }
@@ -155,10 +173,10 @@ struct ContentView: View {
         let outputURL = outputExtension == "mkv" || outputExtension == "mp4"
             ? selectedOutputURL
             : selectedOutputURL.appendingPathExtension("mkv")
-        startExport(inputURL: inputURL, outputURL: outputURL, referenceURL: referenceURL)
+        startExport(inputURL: inputURL, outputURL: outputURL, referenceURL: referenceURL, method: method)
     }
 
-    private func startExport(inputURL: URL, outputURL: URL, referenceURL: URL?) {
+    private func startExport(inputURL: URL, outputURL: URL, referenceURL: URL?, method: Int) {
         isProcessing = true
         isCancelling = false
         framesProcessed = 0
@@ -177,11 +195,12 @@ struct ContentView: View {
             inputURL.path,
             outputPath: outputURL.path,
             referencePath: referenceURL?.path,
+            method: method,
             progress: { processed, total in
                 framesProcessed = processed
                 estimatedTotalFrames = total
             },
-            completion: { cancelled, message, psnr in
+            completion: { cancelled, message, info in
                 if inputAccess { inputURL.stopAccessingSecurityScopedResource() }
                 if outputAccess { outputURL.stopAccessingSecurityScopedResource() }
                 if referenceAccess { referenceURL?.stopAccessingSecurityScopedResource() }
@@ -197,20 +216,44 @@ struct ContentView: View {
                     showingError = true
                 } else {
                     statusMessage = "Saved to \(outputURL.path)."
-                    if let psnr {
-                        psnrMessage = psnrText(psnr)
-                    } else if referenceURL != nil {
-                        psnrMessage = "PSNR not computed: the reference must have the same size as the output and at least as many frames."
+                    let usedLearned = info?["learned"]?.boolValue ?? false
+                    var lines: [String] = []
+                    if method != 1 && !usedLearned {
+                        lines.append("The learned model is missing from this build, so the classical method was used.")
+                    } else {
+                        lines.append(methodName(method))
                     }
+                    if let info, let text = psnrText(info) {
+                        lines.append(text)
+                    } else if referenceURL != nil {
+                        lines.append("PSNR not computed: the reference must have the same size as the output and at least as many frames.")
+                    }
+                    psnrMessage = lines.joined(separator: "\n")
                 }
             }
         )
     }
 
-    private func psnrText(_ psnr: [String: NSNumber]) -> String? {
-        guard let mean = psnr["meanInterpolated"]?.doubleValue,
-              let minimum = psnr["minInterpolated"]?.doubleValue,
-              let overall = psnr["meanAll"]?.doubleValue else { return nil }
+    private var methodDescription: String {
+        switch method {
+        case 1: return "Faster and lighter on memory, with lower quality."
+        case 2: return "Averages the learned and classical results. Best measured quality; uses some disk space while it runs."
+        default: return "Best single-method quality. Videos larger than 2560×1440 use the classical method."
+        }
+    }
+
+    private func methodName(_ method: Int) -> String {
+        switch method {
+        case 1: return "Method: classical."
+        case 2: return "Method: hybrid (learned and classical averaged)."
+        default: return "Method: learned (RIFE)."
+        }
+    }
+
+    private func psnrText(_ info: [String: NSNumber]) -> String? {
+        guard let mean = info["meanInterpolated"]?.doubleValue,
+              let minimum = info["minInterpolated"]?.doubleValue,
+              let overall = info["meanAll"]?.doubleValue else { return nil }
         return String(format: "PSNR (interpolated frames vs reference): %.2f dB, min %.2f dB (all frames: %.2f dB)",
                       mean, minimum, overall)
     }

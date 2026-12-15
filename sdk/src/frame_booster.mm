@@ -50,7 +50,7 @@ struct ResizeParams { uint32_t srcWidth, srcHeight, width, height; };
 struct BlockFieldParams { uint32_t width, height, blocksX, blocksY, block; };
 struct MotionParams { uint32_t width, height, blocksX, blocksY, block; int32_t radius; float penalty; uint32_t hasPrediction; };
 struct BoxParams { uint32_t width, height; int32_t radius; uint32_t vertical; };
-struct WarpParams { uint32_t width, height; float t, tau; uint32_t hold; };
+struct WarpParams { uint32_t width, height; float t, tau; uint32_t hold, compose, fusion; float s0; };
 struct CancelledOperation {};
 
 // Block size, in pixels, for the block search that seeds the dense flow at each level.
@@ -62,22 +62,29 @@ constexpr int32_t kLkRadius = 4;
 // Block search radius, in blocks, around the propagated flow at each finer level.
 constexpr int32_t kBlockRefineRadius = 3;
 // Lucas-Kanade refinements per pyramid level and direction.
-constexpr unsigned kLkIterations = 3;
+constexpr unsigned kLkIterations = 1;
 // Pyramid levels stop once the shorter side would fall below this size.
-constexpr uint32_t kMinPyramidSide = 64;
+constexpr uint32_t kMinPyramidSide = 32;
 // Forward-backward disagreement, in pixels, at which a source is down-weighted
 // in the intermediate frame.
 constexpr float kConsistencyScale = 1.0f;
 // Weight of the photometric term in the reliability measure (luma levels to pixels).
-constexpr float kPhotometricWeight = 10.0f;
+constexpr float kPhotometricWeight = 1.0f;
 // Mean block error above which a pair is treated as a scene cut, and its
 // intermediate frames repeat the nearer source frame instead of blending.
 constexpr double kSceneCutError = 40.0;
 
-std::mutex gpuWorkMutex;
+std::recursive_mutex gpuWorkMutex;  // recursive: hybrid mode runs the classical pass inside a call
 
 void checkCancellation(const CancellationToken* token) {
     if (token && token->is_cancelled()) throw CancelledOperation{};
+}
+
+template <typename T>
+T envValue(const char* name, T fallback) {
+    const char* text = std::getenv(name);
+    if (!text || !*text) return fallback;
+    return static_cast<T>(std::stod(text));
 }
 
 std::string quote(const std::string& value) {
@@ -479,6 +486,20 @@ private:
 namespace {
 
 // ---------------------------------------------------------------------------
+// Hybrid mode: the classical pass is written next to the output and removed afterwards.
+std::string hybridPartnerPath(const std::string& output) {
+    const std::filesystem::path destination(output);
+    return (destination.parent_path() / (destination.stem().string() + ".hybrid-classical.mkv")).string();
+}
+
+// The classical pass keeps the input container (MP4 or Matroska), so accept either extension.
+std::string existingPartnerPath(const std::string& expected) {
+    if (std::filesystem::exists(expected)) return expected;
+    std::filesystem::path alternative(expected);
+    alternative.replace_extension(".mp4");
+    return alternative.string();
+}
+
 // Learned pipeline: RIFE v4 flows from a Core ML model, then Metal synthesis.
 // ---------------------------------------------------------------------------
 
@@ -500,12 +521,16 @@ struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t has
 struct HarmonicParams { uint32_t width, height; float threshold; };
 struct HarmonicScale { uint32_t fullWidth, fullHeight, lowWidth, lowHeight; float threshold; };
 
-MLModel* loadLearnedModel() {
-    if (!std::strlen(FB_RIFE_MODEL_PATH)) return nil;
-    NSString* path = [NSString stringWithUTF8String:FB_RIFE_MODEL_PATH];
+MLModel* loadLearnedModel(const std::string& override) {
+    const std::string configured = override.empty() ? std::string(FB_RIFE_MODEL_PATH) : override;
+    if (configured.empty()) return nil;
+    NSString* path = [NSString stringWithUTF8String:configured.c_str()];
     if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
     NSError* error = nil;
-    NSURL* compiled = [MLModel compileModelAtURL:[NSURL fileURLWithPath:path] error:&error];
+    // A compiled .mlmodelc loads directly; an .mlpackage is compiled first.
+    NSURL* compiled = [path hasSuffix:@".mlmodelc"]
+        ? [NSURL fileURLWithPath:path]
+        : [MLModel compileModelAtURL:[NSURL fileURLWithPath:path] error:&error];
     if (!compiled) return nil;
     MLModelConfiguration* configuration = [[MLModelConfiguration alloc] init];
     // The GPU alone is about 2x faster than automatic placement for this model (measured; see sdk/README.md).
@@ -583,10 +608,10 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                   uint32_t width, uint32_t height, double fps, const std::string& outputRate,
                   uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
                   const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation,
-                  ReferenceScorer& scorer) {
+                  ReferenceScorer& scorer, const std::string& partner) {
     Result result{width, height, fps, fps * (opt.inserts + 1), 0, 0, false, true};
     std::string temporaryOutput = temporaryOutputPath(output);
-    ChildPipe decoder, encoder;
+    ChildPipe decoder, encoder, partnerDecoder;
     try {
         removeFile(temporaryOutput);
         const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
@@ -604,6 +629,16 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         encodeCommand += quote(temporaryOutput);
         decoder = ChildPipe::start(decodeCommand, "r");
         encoder = ChildPipe::start(encodeCommand, "w");
+        std::vector<uint8_t> partnerBuffer(size_t(width) * height * 4);
+        if (!partner.empty()) {
+            partnerDecoder = ChildPipe::start(quote(ffmpeg) + " -v error -i " + quote(partner) +
+                " -map 0:v:0 -f rawvideo -pix_fmt rgba -", "r");
+        }
+        auto readPartner = [&]() {
+            if (!readFrame(partnerDecoder.stream(), partnerBuffer, cancellation)) {
+                throw std::runtime_error("The classical pass ended before the learned pass");
+            }
+        };
 
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         if (!device) throw std::runtime_error("No Metal GPU is available");
@@ -656,10 +691,20 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             return true;
         };
         std::vector<uint8_t> cropped(size_t(width) * height * 4);
-        auto writeCanvasFrame = [&](id<MTLBuffer> buffer) {
+        // blend: average with the classical frame at this position (inserted frames only).
+        // Original frames pass through unchanged, but the partner stream is still advanced.
+        auto writeCanvasFrame = [&](id<MTLBuffer> buffer, bool blend) {
             const uint8_t* source = static_cast<const uint8_t*>([buffer contents]);
             for (uint32_t y = 0; y < height; ++y) {
                 std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * kCanvasWidth * 4, size_t(width) * 4);
+            }
+            if (!partner.empty()) {
+                readPartner();
+                if (blend) {
+                    for (size_t i = 0; i < cropped.size(); ++i) {
+                        cropped[i] = static_cast<uint8_t>((int(cropped[i]) + int(partnerBuffer[i]) + 1) / 2);
+                    }
+                }
             }
             if (fwrite(cropped.data(), 1, cropped.size(), encoder.stream()) != cropped.size() || fflush(encoder.stream()) != 0) {
                 throw std::runtime_error("Failed writing encoded frame");
@@ -669,7 +714,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         };
         auto writeWindowFrame = [&](size_t index) {
             std::memcpy([frameA contents], window[index % 3].data(), canvasBytes);
-            writeCanvasFrame(frameA);
+            writeCanvasFrame(frameA, false);
         };
 
         // Flow of pair q from frames q and q+1.
@@ -776,7 +821,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             const double tSynth = nowSeconds();
             finishComputeBatch(commandBuffer, encoder, cancellation);
             gProfile[3] += nowSeconds() - tSynth;
-            for (unsigned index = 0; index < opt.inserts; ++index) writeCanvasFrame(outputs[index]);
+            for (unsigned index = 0; index < opt.inserts; ++index) writeCanvasFrame(outputs[index], true);
         };
 
         // Frame 0 and the streaming loop.
@@ -836,7 +881,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
     if (opt.search_radius < 1 || opt.search_radius > 64) throw std::invalid_argument("search_radius must be between 1 and 64");
     checkCancellation(cancellation);
 
-    std::unique_lock<std::mutex> gpuWorkLock(gpuWorkMutex, std::defer_lock);
+    std::unique_lock<std::recursive_mutex> gpuWorkLock(gpuWorkMutex, std::defer_lock);
     while (!gpuWorkLock.try_lock()) {
         checkCancellation(cancellation);
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -903,10 +948,35 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         if (!opt.reference_path.empty()) {
             scorer.start(ffmpeg, ffprobe, opt.reference_path, width, height, uint64_t(opt.inserts) + 1, cancellation);
         }
-        if (opt.method == Method::Learned && width <= kCanvasWidth && height <= kCanvasHeight) {
-            if (MLModel* model = loadLearnedModel()) {
-                return runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
-                                  mp4Output, ffmpeg, opt, progress, cancellation, scorer);
+        if ((opt.method == Method::Learned || opt.method == Method::Hybrid) && width <= kCanvasWidth && height <= kCanvasHeight) {
+            if (MLModel* model = loadLearnedModel(opt.model_path)) {
+                std::string partner;
+                if (opt.method == Method::Hybrid) {
+                    // Classical pass to a temporary file on disk, read back in step by the learned pass.
+                    partner = hybridPartnerPath(actualOutput);
+                    Options classical = opt;
+                    classical.method = Method::Classical;
+                    classical.reference_path.clear();
+                    classical.encoder = "libx264";
+                    classical.quality = "8";
+                    const Result classicalResult = interpolate_video(input, partner, classical, {}, cancellation);
+                    if (classicalResult.cancelled) {
+                        removeFile(partner);
+                        result = classicalResult;
+                        return result;
+                    }
+                    partner = existingPartnerPath(partner);
+                }
+                Result learnedResult;
+                try {
+                    learnedResult = runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
+                                               mp4Output, ffmpeg, opt, progress, cancellation, scorer, partner);
+                } catch (...) {
+                    removeFile(partner);
+                    throw;
+                }
+                removeFile(partner);
+                return learnedResult;
             }
         }
         result = {width, height, fps, fps * (opt.inserts + 1), 0, 0, false};
@@ -949,9 +1019,17 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         // coarsest level seeds a dense Lucas-Kanade flow that is refined level by
         // level down to full resolution, so large motion is handled cheaply.
         struct Level { uint32_t width, height, blocksX, blocksY; };
+        // Classical tuning. Defaults are the settings chosen by the sweep; the FB_* variables
+        // exist so the sweep can vary them without rebuilding.
+        const uint32_t minSide = envValue("FB_MINSIDE", kMinPyramidSide);
+        const unsigned lkIters = envValue("FB_LKITERS", kLkIterations);
+        const float photometric = envValue("FB_PHOTO", kPhotometricWeight);
+        const uint32_t compose = envValue("FB_COMPOSE", 2u);
+        const uint32_t fusion = envValue("FB_FUSION", 1u);
+        const float s0 = envValue("FB_S0", 4.0f);
         const uint32_t shortSide = std::min(width, height);
         size_t levelCount = 1;
-        while (levelCount < 6 && (shortSide >> levelCount) >= kMinPyramidSide) ++levelCount;
+        while (levelCount < 6 && (shortSide >> levelCount) >= minSide) ++levelCount;
         std::vector<Level> levels(levelCount);
         for (size_t l = 0; l < levelCount; ++l) {
             levels[l].width = l == 0 ? width : (levels[l - 1].width + 1) / 2;
@@ -1169,8 +1247,8 @@ Result interpolate_video(const std::string& input, const std::string& output, co
                     [commandEncoder setBuffer:flowG[l] offset:0 atIndex:1];
                     [commandEncoder setBytes:&field length:sizeof(field) atIndex:2];
                 });
-                refineLevel(l, lumaA[l], lumaB[l], gradA[l], gradB[l], flowF[l], kLkIterations);
-                refineLevel(l, lumaB[l], lumaA[l], gradB[l], gradA[l], flowG[l], kLkIterations);
+                refineLevel(l, lumaA[l], lumaB[l], gradA[l], gradB[l], flowF[l], lkIters);
+                refineLevel(l, lumaB[l], lumaA[l], gradB[l], gradA[l], flowG[l], lkIters);
             }
             const MTLSize fineGrid = MTLSizeMake(width, height, 1);
             const ImageParams image{width, height};
@@ -1181,7 +1259,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
                 [commandEncoder setBuffer:lumaB[0] offset:0 atIndex:3];
                 [commandEncoder setBuffer:errorForward offset:0 atIndex:4];
                 [commandEncoder setBytes:&image length:sizeof(image) atIndex:5];
-                [commandEncoder setBytes:&kPhotometricWeight length:sizeof(kPhotometricWeight) atIndex:6];
+                [commandEncoder setBytes:&photometric length:sizeof(photometric) atIndex:6];
             });
             dispatch(consistencyPipeline, fineGrid, tile, [&] {
                 [commandEncoder setBuffer:flowG[0] offset:0 atIndex:0];
@@ -1190,7 +1268,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
                 [commandEncoder setBuffer:lumaA[0] offset:0 atIndex:3];
                 [commandEncoder setBuffer:errorBackward offset:0 atIndex:4];
                 [commandEncoder setBytes:&image length:sizeof(image) atIndex:5];
-                [commandEncoder setBytes:&kPhotometricWeight length:sizeof(kPhotometricWeight) atIndex:6];
+                [commandEncoder setBytes:&photometric length:sizeof(photometric) atIndex:6];
             });
         };
 
@@ -1198,7 +1276,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         auto encodeWarps = [&](bool hold) {
             for (unsigned index = 1; index <= opt.inserts; ++index) {
                 const float time = float(index) / float(opt.inserts + 1);
-                const WarpParams warp{width, height, time, kConsistencyScale, hold ? 1u : 0u};
+                const WarpParams warp{width, height, time, kConsistencyScale, hold ? 1u : 0u, compose, fusion, s0};
                 id<MTLBuffer> out = middles[index - 1];
                 dispatch(warpPipeline, MTLSizeMake(width, height, 1), MTLSizeMake(16, 16, 1), [&] {
                     [commandEncoder setBuffer:frameA offset:0 atIndex:0];

@@ -29,8 +29,9 @@
     [self processInputPath:inputPath
                 outputPath:outputPath
              referencePath:nil
+                    method:0
                   progress:progress
-                completion:^(BOOL cancelled, NSString *errorMessage, NSDictionary<NSString *, NSNumber *> *psnr) {
+                completion:^(BOOL cancelled, NSString *errorMessage, NSDictionary<NSString *, NSNumber *> *info) {
                     completionHandler(cancelled, errorMessage);
                 }];
 }
@@ -38,11 +39,16 @@
 - (void)processInputPath:(NSString *)inputPath
               outputPath:(NSString *)outputPath
            referencePath:(NSString *)referencePath
+                  method:(NSInteger)method
                 progress:(FBProgressHandler)progress
               completion:(FBScoredCompletionHandler)completion {
     NSString *input = [inputPath copy];
     NSString *output = [outputPath copy];
     const std::string reference = referencePath.length > 0 ? std::string(referencePath.UTF8String) : std::string();
+    // The model ships in the app bundle. Xcode compiles .mlpackage into .mlmodelc; either form is accepted.
+    NSString *modelPath = [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlmodelc"]
+        ?: [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlpackage"];
+    const std::string model = modelPath ? std::string(modelPath.UTF8String) : std::string();
     FBProgressHandler progressHandler = [progress copy];
     FBScoredCompletionHandler completionHandler = [completion copy];
     const auto cancellationToken = _cancellationToken;
@@ -56,17 +62,22 @@
             };
             framebooster::Options options;
             options.reference_path = reference;
+            switch (method) {
+                case 1: options.method = framebooster::Method::Classical; break;
+                case 2: options.method = framebooster::Method::Hybrid; break;
+                default: options.method = framebooster::Method::Learned; break;
+            }
+            options.model_path = model;
             const auto result = framebooster::interpolate_video(input.UTF8String, output.UTF8String, options, callback, cancellationToken.get());
-            NSDictionary<NSString *, NSNumber *> *psnr = nil;
+            NSMutableDictionary<NSString *, NSNumber *> *info = [NSMutableDictionary dictionary];
+            info[@"learned"] = @(result.learned);
             if (result.has_psnr) {
-                psnr = @{
-                    @"meanInterpolated": @(result.psnr_mean_interpolated),
-                    @"minInterpolated": @(result.psnr_min_interpolated),
-                    @"meanAll": @(result.psnr_mean_all),
-                };
+                info[@"meanInterpolated"] = @(result.psnr_mean_interpolated);
+                info[@"minInterpolated"] = @(result.psnr_min_interpolated);
+                info[@"meanAll"] = @(result.psnr_mean_all);
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                completionHandler(result.cancelled, nil, psnr);
+                completionHandler(result.cancelled, nil, info);
             });
         } catch (const std::exception& exception) {
             NSString *message = [NSString stringWithUTF8String:exception.what()];

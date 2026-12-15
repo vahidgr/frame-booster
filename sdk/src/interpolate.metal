@@ -56,6 +56,9 @@ struct WarpParams {
     float t;
     float tau;
     uint hold;
+    uint compose;
+    uint fusion;
+    float s0;
 };
 
 inline float luma(uchar4 c) {
@@ -113,23 +116,24 @@ kernel void downsample_luma(device const float* src [[buffer(0)]],
                             constant ScaleParams& p [[buffer(2)]],
                             uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.outWidth || gid.y >= p.outHeight) return;
+    // Binomial [1 5 10 10 5 1] / 32 per axis, centred between samples 2x and 2x + 1. It keeps
+    // more of the low frequencies than [1 3 3 1] and aliases less, which helps the coarse seeds.
     const int inW = int(p.inWidth);
     const int inH = int(p.inHeight);
     const int cx = int(gid.x) * 2;
     const int cy = int(gid.y) * 2;
+    const float w6[6] = {1.0f, 5.0f, 10.0f, 10.0f, 5.0f, 1.0f};
     float sum = 0.0f;
-    for (int j = -1; j <= 2; j++) {
-        const int sy = clampInt(cy + j, 0, inH - 1);
-        const float wy = (j == 0 || j == 1) ? 3.0f : 1.0f;
+    for (int j = 0; j < 6; j++) {
+        const int sy = clampInt(cy - 2 + j, 0, inH - 1);
         float row = 0.0f;
-        for (int i = -1; i <= 2; i++) {
-            const int sx = clampInt(cx + i, 0, inW - 1);
-            const float wx = (i == 0 || i == 1) ? 3.0f : 1.0f;
-            row += wx * src[sy * inW + sx];
+        for (int i = 0; i < 6; i++) {
+            const int sx = clampInt(cx - 2 + i, 0, inW - 1);
+            row += w6[i] * src[sy * inW + sx];
         }
-        sum += wy * row;
+        sum += w6[j] * row;
     }
-    dst[gid.y * p.outWidth + gid.x] = sum / 64.0f;
+    dst[gid.y * p.outWidth + gid.x] = sum / 1024.0f;
 }
 
 // Central-difference gradient of a luma image, (d/dx, d/dy) per pixel.
@@ -398,18 +402,29 @@ kernel void make_middle(device const uchar4* a [[buffer(0)]],
         colour = p.t < 0.5f ? float3(a[i].rgb) : float3(b[i].rgb);
     } else {
         const float2 x = float2(gid);
-        const float2 posA = x - p.t * forward[i];
-        const float2 posB = x - (1.0f - p.t) * backward[i];
+        // The flow is looked up at the source point, not at the output pixel. Each extra
+        // composition step refines that source estimate (fixed-point iteration).
+        float2 posA = x - p.t * forward[i];
+        for (uint k = 1; k < p.compose; ++k) posA = x - p.t * sampleLinear(forward, posA, p.width, p.height);
+        float2 posB = x - (1.0f - p.t) * backward[i];
+        for (uint k = 1; k < p.compose; ++k) posB = x - (1.0f - p.t) * sampleLinear(backward, posB, p.width, p.height);
         const float3 fromA = sampleRGB(a, posA, p.width, p.height);
         const float3 fromB = sampleRGB(b, posB, p.width, p.height);
         const float errorA = sampleLinear(forwardError, posA, p.width, p.height);
         const float errorB = sampleLinear(backwardError, posB, p.width, p.height);
 
-        // Subtract the smaller error before exponentiating so the weights
-        // cannot both underflow to zero.
-        const float best = min(errorA, errorB);
-        const float weightA = (1.0f - p.t) * exp(-(errorA - best) / p.tau);
-        const float weightB = p.t * exp(-(errorB - best) / p.tau);
+        float weightA, weightB;
+        if (p.fusion != 0) {
+            // Inverse-variance weights: each prediction's variance is modelled as s0 + error.
+            weightA = (1.0f - p.t) / (p.s0 + errorA);
+            weightB = p.t / (p.s0 + errorB);
+        } else {
+            // Subtract the smaller error before exponentiating so the weights
+            // cannot both underflow to zero.
+            const float best = min(errorA, errorB);
+            weightA = (1.0f - p.t) * exp(-(errorA - best) / p.tau);
+            weightB = p.t * exp(-(errorB - best) / p.tau);
+        }
         const float total = weightA + weightB;
         colour = total > 0.0f ? (weightA * fromA + weightB * fromB) / total
                               : mix(fromA, fromB, p.t);
