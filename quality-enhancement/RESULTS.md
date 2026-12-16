@@ -240,3 +240,32 @@ smoothing effect, not a removal of the artifact, and the reference-based scores 
 Status: no restoration setting tried beats the input on this control. The exact core A (coefficient-domain constraints
 from the codec's own levels) is not tested. Testing it needs a residual-coefficient parser, which libavcodec does not
 provide.
+
+## First learned per-frame model: FBCNN grayscale (`research/ml_frames.py`)
+
+Model: FBCNN, grayscale weights `fbcnn_gray.pth` from the project's GitHub release v1.0 (287,745,895 bytes, matching
+the release). Applied to each frame's luma on its own, no temporal input. Chroma is passed through. Input: the P-only
+H.264 control (40.35 dB, VMAF 86.70). Speed on the laptop GPU (PyTorch MPS): 1.5 s per 720p frame.
+
+Licence check (upstream files read directly, not from search results):
+- FBCNN code: Apache 2.0 (LICENSE file and README). Weights: from the same project's release.
+- NAFNet code: MIT (LICENSE file), with Apache 2.0 for the BasicSR parts it uses. Its weights' terms were not confirmed,
+  so NAFNet is not used.
+- SwinIR code: Apache 2.0 (LICENSE file). Weights not yet checked.
+- All of the above are non-commercial-compatible. Keep the notices in any distributed model.
+
+| variant | PSNR dB | SSIM | blockiness | sharpness | VMAF (mean) |
+|---|---|---|---|---|---|
+| input (P-only control) | 40.35 | 0.9713 | 1.052 | 194.6 | 86.70 |
+| FBCNN grayscale | 40.46 | 0.9722 | 1.041 | 194.1 | 84.69 |
+
+Reading: FBCNN raises PSNR and SSIM by a little and lowers blockiness, but VMAF falls by 2.0 points. The perceptual
+measure says the output is worse. A one-frame crop looked almost identical to the input. So the PSNR gain is not a
+quality gain, the same smoothing bias seen with the earlier classical steps.
+
+VMAF was computed with ffmpeg libvmaf against the 720p reference. The first attempts wrote no output, because the
+reference path was wrong; the corrected run is the one reported here.
+
+Status: no learned model has a validated quality gain yet. Next candidates need a perceptual measure as the main
+criterion, not PSNR: a stronger general restoration model, and a super-resolution model that adds detail. Both
+trade PSNR for detail, so they must be judged by VMAF, and checked for hallucination.
