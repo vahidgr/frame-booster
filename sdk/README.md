@@ -55,11 +55,11 @@ The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the bin
 
 `--ensemble` (the default) averages three layers per pixel: the learned RIFE pipeline, the classical pipeline, and AMT-S (Li et al., CVPR 2023, CC BY-NC 4.0). AMT-S runs four times per pair: on the frames as they are, swapped, flipped horizontally, and swapped and flipped. Each result is mapped back to the original orientation and summed. The sum and the other layers are averaged in one Metal kernel, `ensemble_rgba`, with a single rounding at the end.
 
-AMT-S is converted to Core ML with `sdk/tools/export_amt_coreml.py`. The conversion needs your own clone of the AMT repository and the authors' `amt-s.pth`, and it is verified against the PyTorch model: on a real 1440p pair the Core ML output matches PyTorch at 51 dB. The model takes 1472×2560 inputs (the 1440p canvas padded to a multiple of 64) and its flow estimation runs at a quarter of that resolution. Pass the converted model with `--amt PATH` or `FB_AMT_MODEL`.
+AMT-S is included: the code is in `third_party/AMT` (CC BY-NC 4.0) and the weights in `third_party/AMT/weights` (CC BY-NC-SA 4.0, see `WEIGHTS-LICENSE.md`). The Core ML model `models/AMT_S_1472x2560.mlpackage` was made with `tools/export_amt_coreml.py` and is verified against the PyTorch model: on a real 1440p pair the Core ML output matches PyTorch at 51 dB. The model takes 1472×2560 inputs (the 1440p canvas padded to a multiple of 64) and its flow estimation runs at a quarter of that resolution. The CMake build points the SDK at the bundled model. `--amt PATH` or `FB_AMT_MODEL` select another converted model.
 
-Measured on the 49-pair benchmark: 28.18 dB ensemble, against 27.81 dB hybrid and 27.27 dB classical. Each AMT variant on its own scores 27.75 dB (plain), and the four-variant average 27.96 dB, so the flip and swap variants add about 0.2 dB. Peak memory is about 1.4 GB. The ensemble takes about 65 s for 49 pairs, and most of that is the CPU side of the AMT step (input filling and summing the outputs), which is the first target for optimisation. The licence restricts the ensemble to non-commercial use.
+Measured on the 49-pair benchmark: 28.18 dB ensemble, against 27.81 dB hybrid and 27.27 dB classical. Each AMT variant on its own scores 27.75 dB (plain), and the four-variant average 27.96 dB, so the flip and swap variants add about 0.2 dB. Peak memory is about 1.4 GB. The ensemble takes about 65 s for 49 pairs, and most of that is the CPU side of the AMT step (input filling and summing the outputs), which is the first target for optimisation. Both AMT licences are noncommercial, so the ensemble is for noncommercial use only.
 
-If no AMT model is configured, the ensemble runs as the hybrid and the result reports that AMT was not used.
+If the AMT model cannot be loaded, the ensemble runs as the hybrid and the result reports that AMT was not used.
 
 ## Hybrid
 

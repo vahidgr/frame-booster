@@ -49,8 +49,8 @@
     NSString *modelPath = [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlmodelc"]
         ?: [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlpackage"];
     const std::string model = modelPath ? std::string(modelPath.UTF8String) : std::string();
-    // The AMT-S model is not distributed with the app (non-commercial weights). It is used only when the
-    // bundle contains it; otherwise the ensemble falls back to the hybrid.
+    // AMT-S ships in the app bundle (CC BY-NC-SA weights; see third_party/AMT). If it is missing, the
+    // ensemble falls back to the hybrid.
     NSString *amtPath = [[NSBundle mainBundle] pathForResource:@"AMT_S_1472x2560" ofType:@"mlmodelc"]
         ?: [[NSBundle mainBundle] pathForResource:@"AMT_S_1472x2560" ofType:@"mlpackage"];
     const std::string amtModel = amtPath ? std::string(amtPath.UTF8String) : std::string();

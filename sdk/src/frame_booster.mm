@@ -862,11 +862,15 @@ MLModel* loadLearnedModel(const std::string& override) {
 
 // AMT-S from an explicit path or FB_AMT_MODEL. Returns nil when unset or when its input shape is not the
 // one this code was written for, so the ensemble falls back instead of failing mid-video.
+#ifndef FB_AMT_MODEL_PATH
+#define FB_AMT_MODEL_PATH ""
+#endif
 MLModel* loadAmtModel(const std::string& override) {
     std::string configured = override;
     if (configured.empty()) {
         if (const char* env = std::getenv("FB_AMT_MODEL")) configured = env;
     }
+    if (configured.empty()) configured = FB_AMT_MODEL_PATH;
     MLModel* model = loadCoreMLModel(configured);
     if (!model) return nil;
     MLFeatureDescription* input = model.modelDescription.inputDescriptionsByName[@"img0"];

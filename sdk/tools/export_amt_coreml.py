@@ -1,16 +1,16 @@
 """Export AMT-S (one midframe, fixed input size, flow scale baked in) to a Core ML package.
 
-The model code and weights belong to the AMT authors (CC BY-NC 4.0). This script imports the code from
-your own clone at AMT_REPO and loads AMT_WEIGHTS; neither is distributed with this project, and the
-converted package is a derivative of those weights, so it stays non-commercial.
+The AMT code (third_party/AMT, CC BY-NC 4.0) and weights (third_party/AMT/weights, CC BY-NC-SA 4.0) are
+vendored in this repository. AMT_REPO and AMT_WEIGHTS override them. The converted package is a derivative of
+the weights, so it carries the same licence (see third_party/AMT/WEIGHTS-LICENSE.md).
 
-usage: AMT_REPO=/path/to/AMT AMT_WEIGHTS=/path/to/amt-s.pth \
-       python3 export_amt_coreml.py OUT.mlpackage 1472 2560 0.25
+usage: python3 export_amt_coreml.py OUT.mlpackage 1472 2560 0.25
 
 For the SDK's ensemble use H=1472 and W=2560 (the 1440p canvas padded to a multiple of 64).
 """
 import os, sys, torch, torch.nn as nn
-AMT = os.environ["AMT_REPO"]  # your clone of https://github.com/MCG-NKU/AMT
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+AMT = os.environ.get("AMT_REPO", os.path.join(ROOT, "third_party", "AMT"))  # vendored AMT code by default
 sys.path.insert(0, AMT)
 from omegaconf import OmegaConf
 from utils.build_utils import build_from_cfg
@@ -42,7 +42,7 @@ _raft.BidirCorrBlock.__init__ = _corr_init
 
 out, H, W, scale = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
 net = build_from_cfg(OmegaConf.load(AMT + "/cfgs/AMT-S.yaml").network)
-net.load_state_dict(torch.load(os.environ["AMT_WEIGHTS"], map_location="cpu", weights_only=True)["state_dict"])  # amt-s.pth from the AMT authors' release
+net.load_state_dict(torch.load(os.environ.get("AMT_WEIGHTS", os.path.join(ROOT, "third_party", "AMT", "weights", "amt-s.pth")), map_location="cpu", weights_only=True)["state_dict"])  # amt-s.pth from the AMT authors' release
 net.eval()
 
 class MidFrame(nn.Module):

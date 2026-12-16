@@ -16,7 +16,7 @@ Four methods are available. The default is the **ensemble**, which needs the AMT
 ¹ Measured on the first 4 seconds of a 2560×1440 test video: every other frame is kept, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR, odd frames only). Higher is better.
 ² On the same 1440p clip on an Apple Silicon Mac.
 
-The ensemble is the best measured result that does not need the original frames at run time. It adds AMT-S, a second learned model, to the learned and classical layers. AMT-S is licensed CC BY-NC 4.0 (non-commercial). Its weights are not distributed with this project, so you need to convert them yourself with `sdk/tools/export_amt_coreml.py` and point the app or CLI at the result (`--amt PATH`, or the `FB_AMT_MODEL` environment variable). Memory use stays flat in the length of the video, at about 1.4 GB for the ensemble and 1.7 GB for the hybrid, and nothing is written to disk beyond the output.
+The ensemble is the best measured result that does not need the original frames at run time. It adds AMT-S, a second learned model, to the learned and classical layers. AMT-S is included in this repository under its own licences: the code is CC BY-NC 4.0 and the weights and the converted model are CC BY-NC-SA 4.0. The ensemble is therefore for noncommercial use only (see Licence). The CLI uses the bundled model by default; `--amt PATH` or `FB_AMT_MODEL` select another one. Memory use stays flat in the length of the video, at about 1.4 GB for the ensemble and 1.7 GB for the hybrid, and nothing is written to disk beyond the output.
 
 ## Requirements
 
@@ -26,7 +26,7 @@ The ensemble is the best measured result that does not need the original frames 
 
 ## Mac app
 
-Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. Choose a source video, choose a method (Ensemble, Hybrid, Learned or Classical), and choose where to save the result. The AMT-S model is not bundled, so the Ensemble runs as the hybrid unless you add a converted `AMT_S_1472x2560` model to the app bundle yourself. The optional reference video makes the app report PSNR against the original frames once the export finishes. The RIFE model is bundled in the app, so the learned and hybrid methods work without any extra setup. Videos larger than 2560×1440 use the classical method.
+Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. Choose a source video, choose a method (Ensemble, Hybrid, Learned or Classical), and choose where to save the result. The AMT-S model is bundled, so the Ensemble works out of the box. The optional reference video makes the app report PSNR against the original frames once the export finishes. The RIFE model is bundled in the app, so the learned and hybrid methods work without any extra setup. Videos larger than 2560×1440 use the classical method.
 
 ## Command line
 
@@ -55,4 +55,6 @@ The optional number after the files is the number of frames inserted between eac
 
 ## Licence
 
-Frame Booster is released under the MIT License (see [LICENSE](LICENSE)). The bundled RIFE model is also MIT-licensed, by Megvii Inc. Third-party notices are in [NOTICE.md](NOTICE.md).
+Frame Booster is released under the PolyForm Noncommercial License 1.0.0 (see [LICENSE](LICENSE)). It may be used, changed and shared for noncommercial purposes only. The project is free of charge and is not run for profit.
+
+The bundled components keep their own licences. RIFE is MIT-licensed (Megvii Inc.). AMT-S code is CC BY-NC 4.0 and its weights and converted model are CC BY-NC-SA 4.0. Their terms are in [third_party/AMT](third_party/AMT). Third-party notices are in [NOTICE.md](NOTICE.md).

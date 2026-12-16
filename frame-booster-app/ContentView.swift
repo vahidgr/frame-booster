@@ -223,7 +223,7 @@ struct ContentView: View {
                     if method != 1 && !usedLearned {
                         lines.append("The learned model is missing from this build, so the classical method was used.")
                     } else if method == 3 && !usedAmt {
-                        lines.append("The AMT model is not installed, so the ensemble ran as the hybrid method.")
+                        lines.append("The AMT model could not be loaded, so the ensemble ran as the hybrid method.")
                     } else {
                         lines.append(methodName(method))
                     }
@@ -242,7 +242,7 @@ struct ContentView: View {
         switch method {
         case 1: return "Faster and lighter on memory, with lower quality."
         case 0: return "Learned model only. Videos larger than 2560×1440 use the classical method."
-        case 3: return "Averages three layers: learned, classical and AMT-S with flip and swap variants. Best measured quality (28.2 dB). Needs the AMT model, which is not bundled."
+        case 3: return "Averages three layers: learned, classical and AMT-S with flip and swap variants. Best measured quality (28.2 dB). Non-commercial use only (AMT-S, CC BY-NC-SA)."
         default: return "Averages the learned and classical results. Uses about 0.4 GB more memory than the learned method."
         }
     }
