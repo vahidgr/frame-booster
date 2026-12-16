@@ -30,7 +30,7 @@ struct Options {
     // Block search radius, in blocks, at the coarsest pyramid level. With the
     // default pyramid depth this covers 2^(levels - 1) times the radius in
     // full-resolution pixels; see sdk/README.md.
-    int search_radius = 12;
+    int search_radius = 8;
     std::string encoder = "libx264";
     std::string quality = "18";
     // Write FFV1 (lossless) Matroska instead of the encoder output. Use it to measure the synthesis alone:

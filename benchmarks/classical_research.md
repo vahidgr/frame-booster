@@ -1,0 +1,68 @@
+# Classical method: research log
+
+Measured with `benchmarks/classical_eval.py`: the six-clip set (three 720p Mixkit clips, one 1080p, one 1440p
+derived from 4K, one 4K), lossless output (`--lossless`), RGB PSNR of the synthesised frames. Higher is better.
+Each experiment changes one thing against the same baseline.
+
+## Measurement finding
+
+H.264 at the default CRF 18 adds error on top of the method. On the first 720p clip the classical method scores
+41.75 dB lossless and 37.98 dB encoded, so the encoder costs about 3.8 dB there. Over the six clips it costs
+0.85 dB on average. Earlier benchmark numbers include this loss; they are comparable with each other, not with
+lossless numbers. From now on the classical research uses lossless output.
+
+## Baseline
+
+| Setting | Six-clip mean |
+|---|---|
+| Starting point, lossless | 32.243 dB |
+| Defaults after this log: search radius 8, minimum pyramid side 16 | 32.287 dB |
+
+## Existing knobs (lossless, one at a time)
+
+| Knob | Values tried | Result |
+|---|---|---|
+| Composition steps (`FB_COMPOSE`) | 1, 2 (default), 3 | 1 step is equal on one clip, 3 is flat, see below |
+| Fusion (`FB_FUSION`) | 0 (exponential weights), 1 (inverse variance, default) | 0 is worse on the encoded sweep (31.15 vs 31.40 dB); default kept |
+| Error offset (`FB_S0`) | 2, 4 (default), 8 | flat (within 0.01 dB) |
+| Photometric weight (`FB_PHOTO`) | 0, 1 (default), 2 | 0 is worse (-0.04 dB); 2 is flat |
+| LK iterations (`FB_LKITERS`) | 1 (default), 2 | flat (+0.01 dB) |
+| Search radius (`FB_RADIUS`) | 8, 12 (old default), 16 | 8 is best (+0.03 dB); 16 is worse |
+| Minimum pyramid side (`FB_MINSIDE`) | 16, 32 (old default), 64 | 16 is best (+0.02 dB); 64 is worse |
+
+The knob sweep above was first run through the encoder, and the lossless re-check kept the same ordering.
+
+## New ideas
+
+| Idea | Change | Six-clip result | Decision |
+|---|---|---|---|
+| Median filter on the finest flow (3x3) | Median per component before the consistency check and the warps | +0.002 dB | Rejected |
+| Symmetrised flow | Each direction averaged with the other direction seen from its endpoint | -0.09 dB (encoded) | Rejected |
+| Bicubic colour sampling in the warps | Catmull-Rom instead of bilinear | +0.04 dB, but one clip gains +0.65 dB and five lose 0.03 to 0.17 dB | Rejected: not consistent |
+| Radius 8 and minimum side 16 together | Both knobs above | +0.044 dB; never worse on any clip (+0.21 dB on one) | Adopted as defaults |
+
+## Flow quality versus synthesis
+
+An offline check with OpenCV DIS flow (a stronger classical flow) and a numpy version of the same blend scored
+35.6 dB on three 720p clips, against 34.2 dB for the SDK on the same clips (encoded). Imported into the SDK, the
+same DIS flows give 34.19 dB, the SDK's own flow 34.16 dB. The flow is therefore not the limit at the current
+synthesis. The offline gap was the encoder, not the synthesis: the SDK and the numpy version agree on the same
+pair once the encoder loss is included.
+
+## Multi-layer effect
+
+The adopted settings also affect the layered methods (they use the classical layer):
+
+| Method (six clips, lossless) | Before | After |
+|---|---|---|
+| Classical | 32.243 dB | 32.287 dB |
+| Hybrid | 32.723 dB | 32.740 dB |
+| Ensemble | 32.848 dB | 32.858 dB |
+
+Run time at 1440p: 3.00 s before, 3.12 s after (within run-to-run noise).
+
+## Next ideas (not yet tried)
+
+- Harmonic occlusion fill on the classical output, where both directions disagree (the learned path benefits from it).
+- Temporal prediction for the block search from the previous pair's flow (helps fast motion).
+- 4x4 block search at the finest level.
