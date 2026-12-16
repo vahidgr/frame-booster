@@ -8,7 +8,7 @@ Four methods are available. The default is the **ensemble**, which needs the AMT
 
 | Method | What it does | PSNR, 49 inserted frames¹ | Time for 49 pairs² |
 |---|---|---|---|
-| Ensemble (default) | Averages three layers per pixel: learned (RIFE), classical, and AMT-S with flip and swap variants | **28.18 dB** | about 65 s (not yet optimised) |
+| Ensemble (default) | Averages three layers per pixel: learned (RIFE), classical, and AMT-S (plain and swapped) | **28.17 dB** | about 16 s |
 | Hybrid | Averages the learned and classical results for each inserted frame | 27.81 dB | about 10 s |
 | Learned | RIFE v4 optical flow on Core ML, with an acceleration correction and harmonic occlusion fill | 27.09 dB | about 9 s |
 | Classical | Metal-only dense optical flow (binomial pyramid, Lucas-Kanade, inverse-variance fusion) | 27.27 dB | about 4 s |

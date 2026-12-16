@@ -587,8 +587,8 @@ struct EnsembleParams {
     float amtCount;  // number of AMT variants summed in amtSum
 };
 
-// Per-pixel mean of the layers that are present: learned (always), classical and AMT. AMT is a float
-// sum over its variants, divided here by amtCount. Each channel is rounded once, so the result matches
+// Per-pixel mean of the layers that are present: learned (always), classical and AMT. AMT is a planar float
+// sum over its variants (0...1), averaged here over amtCount and scaled to 0...255. Each channel is rounded once, so the result matches
 // the float mean of the layers rather than a chain of 8-bit averages. Learned and output may alias.
 kernel void ensemble_rgba(device const uchar4* learned [[buffer(0)]],
                           device const uchar4* classical [[buffer(1)]],
@@ -600,7 +600,8 @@ kernel void ensemble_rgba(device const uchar4* learned [[buffer(0)]],
     const uint i = gid.y * p.width + gid.x;
     const uchar4 l = learned[i];
     const uchar4 c = classical[i];
-    const float3 a = float3(amtSum[3 * i], amtSum[3 * i + 1], amtSum[3 * i + 2]) / p.amtCount;
+    const uint n = p.width * p.height;  // amtSum is planar: three planes of n floats, in 0...1 units
+    const float3 a = float3(amtSum[i], amtSum[n + i], amtSum[2 * n + i]) * (255.0f / p.amtCount);
     float count = 1.0f;
     float3 sum = float3(l.r, l.g, l.b);
     if (p.hasClassical) { sum += float3(c.r, c.g, c.b); count += 1.0f; }

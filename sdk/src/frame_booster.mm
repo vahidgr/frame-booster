@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreML/CoreML.h>
 #import <Metal/Metal.h>
+#import <Accelerate/Accelerate.h>
 
 #include "frame_booster.hpp"
 #include <algorithm>
@@ -812,7 +813,7 @@ ClassicalTuning classicalTuning(const Options& opt) {
 // ---------------------------------------------------------------------------
 
 constexpr uint32_t kCanvasWidth = 2560;
-double gProfile[8] = {0, 0, 0, 0, 0, 0, 0, 0};  // prepare, model, unpack, synthesis, classical, write, prepare-both, amt (seconds)
+double gProfile[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};  // prepare, model, unpack, synthesis, classical, write, prepare-both, amt (seconds)
 inline double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 constexpr uint32_t kCanvasHeight = 1440;
 // Strength of the acceleration correction. 0.5 was the best setting in the
@@ -827,7 +828,7 @@ constexpr uint32_t kLowHeight = kCanvasHeight / 4;
 // AMT-S input height: the canvas height padded to a multiple of 64. The model's flow scale (0.25) is baked
 // into the converted Core ML model, which takes (1, 3, kAmtHeight, kCanvasWidth) inputs.
 constexpr uint32_t kAmtHeight = 1472;
-constexpr unsigned kAmtVariants = 4;  // plain, swapped, flipped, swapped and flipped
+constexpr unsigned kAmtVariantsMax = 4;  // plain, swapped, swapped and flipped, flipped
 
 struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t hasPrev, hasNext; };
 struct HarmonicParams { uint32_t width, height; float threshold; };
@@ -905,40 +906,53 @@ MLMultiArray* makeModelInput(const uint8_t* canvas) {
     return array;
 }
 
-// Fills an AMT input (1, 3, kAmtHeight, kCanvasWidth) in 0...1 from a canvas frame. Rows below the canvas
-// repeat its last row (the model needs the padded height); flip mirrors the frame horizontally.
+// Fills an AMT input (1, 3, kAmtHeight, kCanvasWidth) in 0...1 from a canvas frame, one row at a time with
+// Accelerate: each channel is converted from interleaved bytes, scaled, and mirrored for flips. Rows below the
+// canvas repeat its last row (the model needs the padded height).
 void fillAmtInput(MLMultiArray* array, const uint8_t* canvas, bool flip) {
     float* planes = static_cast<float*>(array.dataPointer);
     const size_t width = kCanvasWidth;
     const size_t planeSize = size_t(kAmtHeight) * width;
-    for (uint32_t y = 0; y < kAmtHeight; ++y) {
-        const uint32_t sy = std::min(y, kCanvasHeight - 1);
-        for (size_t x = 0; x < width; ++x) {
-            const size_t sx = flip ? width - 1 - x : x;
-            const uint8_t* src = canvas + (size_t(sy) * width + sx) * 4;
-            const size_t o = size_t(y) * width + x;
-            planes[o] = src[0] / 255.0f;
-            planes[planeSize + o] = src[1] / 255.0f;
-            planes[2 * planeSize + o] = src[2] / 255.0f;
+    const float scale = 1.0f / 255.0f;
+    for (size_t c = 0; c < 3; ++c) {
+        for (uint32_t y = 0; y < kAmtHeight; ++y) {
+            const uint32_t sy = std::min(y, kCanvasHeight - 1);
+            float* row = planes + c * planeSize + size_t(y) * width;
+            vDSP_vfltu8(canvas + size_t(sy) * width * 4 + c, 4, row, 1, width);
+            vDSP_vsmul(row, 1, &scale, row, 1, width);
+            if (flip) vDSP_vrvrs(row, 1, width);
         }
     }
 }
 
-// Adds one AMT prediction (1, 3, kAmtHeight, kCanvasWidth, in 0...1) to the float sum in 0...255 units,
-// over the canvas rows. A flipped prediction is mirrored back into place.
+// Adds one AMT prediction (1, 3, kAmtHeight, kCanvasWidth, in 0...1) to the planar float sum (three planes of
+// canvas pixels) over the canvas rows, with vector adds. A flipped prediction is mirrored back into place.
 void accumulateAmt(MLMultiArray* mid, float* sum, bool flip) {
     const size_t width = kCanvasWidth;
     const size_t planeSize = size_t(kAmtHeight) * width;
+    const size_t canvasPixels = size_t(kCanvasWidth) * kCanvasHeight;
     const bool half = mid.dataType == MLMultiArrayDataTypeFloat16;
+    if ((!half && mid.dataType != MLMultiArrayDataTypeFloat32) || mid.strides[3].integerValue != 1 ||
+        mid.strides[2].integerValue != NSInteger(width)) {
+        throw std::runtime_error("Unexpected AMT output layout");
+    }
+    static thread_local std::vector<float> row;
+    row.resize(width);
     for (size_t c = 0; c < 3; ++c) {
         for (uint32_t y = 0; y < kCanvasHeight; ++y) {
-            for (size_t x = 0; x < width; ++x) {
-                const size_t sx = flip ? width - 1 - x : x;
-                const size_t o = c * planeSize + size_t(y) * width + sx;
-                const float v = half ? float(static_cast<const __fp16*>(mid.dataPointer)[o])
-                                     : static_cast<const float*>(mid.dataPointer)[o];
-                sum[(size_t(y) * width + x) * 3 + c] += 255.0f * v;
+            // Model output is float16 in the shipped model: widen each row, then add (vector operations).
+            const size_t offset = c * planeSize + size_t(y) * width;
+            const float* src;
+            if (half) {
+                const __fp16* halfRow = static_cast<const __fp16*>(mid.dataPointer) + offset;
+                for (size_t x = 0; x < width; ++x) row[x] = float(halfRow[x]);  // vectorised by the compiler
+            } else {
+                std::memcpy(row.data(), static_cast<const float*>(mid.dataPointer) + offset, width * sizeof(float));
             }
+            if (flip) vDSP_vrvrs(row.data(), 1, width);
+            src = row.data();
+            float* dst = sum + c * canvasPixels + size_t(y) * width;
+            vDSP_vadd(src, 1, dst, 1, dst, 1, width);
         }
     }
 }
@@ -1057,15 +1071,27 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         for (unsigned index = 0; index < opt.inserts; ++index) outputs.push_back(makeBuffer(canvasBytes));
         // AMT state: per-pair float sum of the variants (0...255 units, three floats per pixel) and two
         // reusable model inputs.
-        id<MTLBuffer> amtSum = makeBuffer(canvasPixels * 12);
+        // Two AMT accumulators: pair p is written while pair p-1 is still being blended.
+        std::vector<id<MTLBuffer>> amtSums;
+        if (useAmt) { amtSums.push_back(makeBuffer(canvasPixels * 12)); amtSums.push_back(makeBuffer(canvasPixels * 12)); }
         MLMultiArray* amtInputA = nil;
         MLMultiArray* amtInputB = nil;
+        MLMultiArray* amtFlipA = nil;
+        MLMultiArray* amtFlipB = nil;
+        // Number of AMT variants per pair: 1 (plain), 2 (plain and swapped), 3 or 4 (adds flips).
+        // The default of 2 matches the four-variant ensemble within 0.02 dB at half the model calls.
+        const unsigned amtVariants = std::clamp(envValue("FB_AMT_VARIANTS", 2u), 1u, kAmtVariantsMax);
         if (useAmt) {
             NSError* arrayError = nil;
             NSArray* shape = @[@1, @3, @(kAmtHeight), @(kCanvasWidth)];
             amtInputA = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
             amtInputB = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
             if (!amtInputA || !amtInputB) throw std::runtime_error("Could not allocate the AMT input");
+            if (amtVariants > 2) {
+                amtFlipA = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
+                amtFlipB = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
+                if (!amtFlipA || !amtFlipB) throw std::runtime_error("Could not allocate the AMT flip input");
+            }
         }
 
         // Three-frame window of canvas RGBA frames and their model inputs.
@@ -1139,22 +1165,36 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         auto runAmtPair = [&](size_t p) {
             const double t0 = nowSeconds();
             @autoreleasepool {
-                float* sum = static_cast<float*>([amtSum contents]);
+                float* sum = static_cast<float*>([amtSums[p % 2] contents]);
                 std::memset(sum, 0, canvasPixels * 12);
                 const uint8_t* a = window[p % 3].data();
                 const uint8_t* b = window[(p + 1) % 3].data();
-                const struct { bool swap, flip; } variants[kAmtVariants] = {
-                    {false, false}, {true, false}, {false, true}, {true, true}};
-                for (const auto& v : variants) {
-                    fillAmtInput(amtInputA, v.swap ? b : a, v.flip);
-                    fillAmtInput(amtInputB, v.swap ? a : b, v.flip);
-                    NSDictionary* features = @{@"img0": amtInputA, @"img1": amtInputB};
+                // Each frame is converted once per orientation, then the four variants reuse the arrays.
+                const double tf = nowSeconds();
+                fillAmtInput(amtInputA, a, false);
+                fillAmtInput(amtInputB, b, false);
+                if (amtVariants > 2) {
+                    fillAmtInput(amtFlipA, a, true);
+                    fillAmtInput(amtFlipB, b, true);
+                }
+                gProfile[8] += nowSeconds() - tf;
+                struct Variant { MLMultiArray* first; MLMultiArray* second; bool flip; };
+                const Variant variants[kAmtVariantsMax] = {
+                    {amtInputA, amtInputB, false}, {amtInputB, amtInputA, false},
+                    {amtFlipB, amtFlipA, true}, {amtFlipA, amtFlipB, true}};  // swapped-flipped, flipped
+                for (unsigned index = 0; index < amtVariants; ++index) {
+                    const Variant& v = variants[index];
+                    NSDictionary* features = @{@"img0": v.first, @"img1": v.second};
                     NSError* error = nil;
                     MLDictionaryFeatureProvider* provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:features error:&error];
+                    const double tp = nowSeconds();
                     id<MLFeatureProvider> prediction = [amtModel predictionFromFeatures:provider error:&error];
                     if (!prediction) throw std::runtime_error("The AMT model failed to run");
                     MLMultiArray* mid = [prediction featureValueForName:@"mid"].multiArrayValue;
+                    gProfile[9] += nowSeconds() - tp;
+                    const double ta = nowSeconds();
                     accumulateAmt(mid, sum, v.flip);
+                    gProfile[10] += nowSeconds() - ta;
                 }
             }
             gProfile[7] += nowSeconds() - t0;
@@ -1164,7 +1204,6 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         // flows computed so far, so flow p+1 exists when p + 2 <= flowCount.
         auto synthesisePair = [&](size_t p, size_t flowCount) {
             writeWindowFrame(p);
-            if (useAmt) runAmtPair(p);
             const bool hasPrev = p >= 1;
             const bool hasNext = p + 2 <= flowCount;
             std::memcpy([frameA contents], window[p % 3].data(), canvasBytes);
@@ -1244,9 +1283,9 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     dispatch(ensemblePipeline, grid, [&] {
                         [encoder setBuffer:outputs[index] offset:0 atIndex:0];
                         [encoder setBuffer:classical ? classical->output(p, index) : outputs[index] offset:0 atIndex:1];
-                        [encoder setBuffer:amtSum offset:0 atIndex:2];
+                        [encoder setBuffer:amtSums[p % 2] offset:0 atIndex:2];
                         [encoder setBuffer:outputs[index] offset:0 atIndex:3];
-                        const EnsembleParams params{kCanvasWidth, kCanvasHeight, classical ? 1u : 0u, 1u, float(kAmtVariants)};
+                        const EnsembleParams params{kCanvasWidth, kCanvasHeight, classical ? 1u : 0u, 1u, float(amtVariants)};
                         [encoder setBytes:&params length:sizeof(params) atIndex:4];
                     });
                 } else if (classical) {
@@ -1285,9 +1324,14 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 last++;
                 result.input_frames++;
                 if (progress) progress(result.input_frames, estimatedFrames);
-                // The classical pass and the model prediction for this pair are independent. They run
-                // concurrently (classical on a worker thread) unless FB_OVERLAP=0 selects the sequential order.
+                // The classical pass, the flow for pair last-1 and the AMT pass for pair last-1 are independent
+                // (each needs only frames last-1 and last). They run concurrently on worker threads unless
+                // FB_OVERLAP=0 selects the sequential order. Pair last-1's AMT result is consumed next iteration.
                 const double tCl = nowSeconds();
+                std::future<void> amtPending;
+                if (useAmt) {
+                    amtPending = std::async(std::launch::async, [&, q = last - 1] { runAmtPair(q); });
+                }
                 if (classical && overlap) {
                     std::future<void> classicalPending = std::async(std::launch::async, [&, frameIndex = last] {
                         @autoreleasepool { classical->advance(window[frameIndex % 3].data(), cancellation); }
@@ -1298,6 +1342,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     if (classical) classical->advance(window[last % 3].data(), cancellation);
                     computeFlow(last - 1);
                 }
+                if (amtPending.valid()) amtPending.get();
                 gProfile[4] += nowSeconds() - tCl;
                 if (last >= 2) synthesisePair(last - 2, last);
             }
@@ -1312,7 +1357,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         if (!decoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video decoding failed");
         if (!encoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video encoding failed");
         checkCancellation(cancellation);
-        if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs (input planes %.2fs) model %.2fs unpack %.2fs synthesis %.2fs classical %.2fs write+blend %.2fs amt %.2fs\n", gProfile[0], gProfile[6], gProfile[1], gProfile[2], gProfile[3], gProfile[4], gProfile[5], gProfile[7]);
+        if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs (input planes %.2fs) model %.2fs unpack %.2fs synthesis %.2fs classical %.2fs write+blend %.2fs amt %.2fs (fill %.2fs predict %.2fs accumulate %.2fs)\n", gProfile[0], gProfile[6], gProfile[1], gProfile[2], gProfile[3], gProfile[4], gProfile[5], gProfile[7], gProfile[8], gProfile[9], gProfile[10]);
         std::error_code renameError;
         std::filesystem::rename(temporaryOutput, output, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());

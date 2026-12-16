@@ -53,13 +53,29 @@ The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the bin
 
 ## Ensemble
 
-`--ensemble` (the default) averages three layers per pixel: the learned RIFE pipeline, the classical pipeline, and AMT-S (Li et al., CVPR 2023, CC BY-NC 4.0). AMT-S runs four times per pair: on the frames as they are, swapped, flipped horizontally, and swapped and flipped. Each result is mapped back to the original orientation and summed. The sum and the other layers are averaged in one Metal kernel, `ensemble_rgba`, with a single rounding at the end.
+`--ensemble` (the default) averages three layers per pixel: the learned RIFE pipeline, the classical pipeline, and AMT-S (Li et al., CVPR 2023, CC BY-NC 4.0). AMT-S runs on the frames as they are and swapped by default (`FB_AMT_VARIANTS=2`). Up to four variants are available: swapped and flipped horizontally are added with 3 and 4. The sum and the other layers are averaged in one Metal kernel, `ensemble_rgba`, with a single rounding at the end.
 
 AMT-S is included: the code is in `third_party/AMT` (CC BY-NC 4.0) and the weights in `third_party/AMT/weights` (CC BY-NC-SA 4.0, see `WEIGHTS-LICENSE.md`). The Core ML model `models/AMT_S_1472x2560.mlpackage` was made with `tools/export_amt_coreml.py` and is verified against the PyTorch model: on a real 1440p pair the Core ML output matches PyTorch at 51 dB. The model takes 1472×2560 inputs (the 1440p canvas padded to a multiple of 64) and its flow estimation runs at a quarter of that resolution. The CMake build points the SDK at the bundled model. `--amt PATH` or `FB_AMT_MODEL` select another converted model.
 
-Measured on the 49-pair benchmark: 28.18 dB ensemble, against 27.81 dB hybrid and 27.27 dB classical. Each AMT variant on its own scores 27.75 dB (plain), and the four-variant average 27.96 dB, so the flip and swap variants add about 0.2 dB. Peak memory is about 1.4 GB. The ensemble takes about 65 s for 49 pairs, and most of that is the CPU side of the AMT step (input filling and summing the outputs), which is the first target for optimisation. Both AMT licences are noncommercial, so the ensemble is for noncommercial use only.
+Measured on the 49-pair benchmark (RGB PSNR, the same through the SDK):
+
+| AMT variants per pair | Ensemble PSNR | Time |
+|---|---|---|
+| 1 (plain) | 28.15 dB | 13.9 s |
+| 2 (plain and swapped), default | 28.17 dB | 16.3 s |
+| 4 (adds the flipped variants) | 28.18 dB | 23.8 s |
+
+For reference: hybrid 27.81 dB (about 10 s), classical 27.27 dB (about 4 s). On AMT alone, the flipped variants add about 0.2 dB; inside the ensemble they add about 0.02 dB, because the other layers already cover most of that gain. Peak memory is about 1.4 GB. Both AMT licences are noncommercial, so the ensemble is for noncommercial use only.
+
+Where the time goes (the 2-variant default, 49 pairs): the RIFE predictions about 8 s on the GPU, AMT about 7 s on the GPU, the classical pass and the blends the rest, with the AMT and flow passes running concurrently. The GPU is the limit. Each model runs on the GPU alone: `MLComputePlan` reports every operation of RIFE and AMT on the GPU. AMT on the Neural Engine measured 790 ms per call (CPU and Neural Engine) against 65 ms on the GPU, because the Neural Engine falls back for many of its operations. Half-precision inputs gave no gain (67 ms against 65 ms). The CPU work that was the first hotspot (accumulating the AMT outputs, about 33 s before vectorisation) now takes under 0.5 s, using Accelerate.
 
 If the AMT model cannot be loaded, the ensemble runs as the hybrid and the result reports that AMT was not used.
+
+## Resolution
+
+The learned, hybrid and ensemble methods run on a fixed 2560×1440 canvas. Smaller videos are padded to it (edge pixels repeated) and cropped back on output. Videos larger than 2560×1440 use the classical method, which works at any size.
+
+Making the learned and ensemble methods work at any size needs Core ML models with flexible input shapes. A flexible AMT-S export was attempted with `torch.export` dynamic dimensions (multiples of 64). The export succeeds, but the converter keeps the example shape in the converted model, so it only accepts the size it was traced with. Options: tiling the frame into canvas-sized tiles with overlap (no model changes, but a seam blend is needed), or one converted model per common size (about 50 MB each for AMT). Tiling is the planned route.
 
 ## Hybrid
 
