@@ -8,7 +8,7 @@ These scripts regenerate and evaluate the learned backend. Run them from this di
 [TensorForger/RIFE-safetensors](https://huggingface.co/TensorForger/RIFE-safetensors),
 which re-hosts the weights of [hzwer/ECCV2022-RIFE](https://github.com/hzwer/ECCV2022-RIFE).
 Download `flownet.safetensors` into this directory. The licence text is in
-`../models/RIFE-LICENSE.txt`.
+`../../frame-booster-app/RIFE-LICENSE.txt`.
 
 ## Scripts
 

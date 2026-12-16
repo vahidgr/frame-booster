@@ -18,7 +18,7 @@ enum class Method { Learned, Classical, Hybrid, Ensemble };  // Hybrid averages 
 struct Options {
     Method method = Method::Ensemble;  // best measured method without the ground truth
     // Directory holding the Core ML models, named by layout (RIFE_<w>x<h>_s16 and AMT_S_<h>x<w>, as .mlmodelc
-    // or .mlpackage). Empty uses the build-time default in sdk/models.
+    // or .mlpackage). Empty uses the build-time default: the app folder frame-booster-app/.
     std::string model_dir;
     // Optional explicit RIFE model file for any layout (its input shape must match the layout). Empty uses model_dir.
     std::string model_path;

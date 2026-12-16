@@ -127,7 +127,7 @@ Other learned models were measured as well. IFRNet (MIT) scored 25.0 dB at scale
 
 ## Model
 
-The models in `models/` are named by size: `RIFE_<width>x<model height>_s<scale>` and `AMT_S_<height>x<width>[_s<scale>]`, with the block scales and flow scale in the name when they are not the default. Each RIFE model is the RIFE v4 IFNet, exported by `tools/export_rife_coreml.py OUT H W SCALES` at the padded height for its size. The weights are from the TensorForger/RIFE-safetensors re-host (MIT). Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_MODELS_DIR` to use another directory, or pass `--model` and `--amt` for one file.
+The models are in `frame-booster-app/` (one copy, bundled into the app) and are named by size: `RIFE_<width>x<model height>_s<scale>` and `AMT_S_<height>x<width>[_s<scale>]`, with the block scales and flow scale in the name when they are not the default. Each RIFE model is the RIFE v4 IFNet, exported by `tools/export_rife_coreml.py OUT H W SCALES` at the padded height for its size. The weights are from the TensorForger/RIFE-safetensors re-host (MIT). Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_MODELS_DIR` to use another directory, or pass `--model` and `--amt` for one file.
 
 ## C++ API
 

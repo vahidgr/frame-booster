@@ -6,3 +6,8 @@ build/
 **/xcuserdata/
 **/*.xcuserstate
 __pycache__/
+
+# Benchmark footage and scratch files (regenerate with benchmarks/fetch_footage.sh)
+benchmarks/footage/
+benchmarks/.raw/
+benchmarks/.work/
