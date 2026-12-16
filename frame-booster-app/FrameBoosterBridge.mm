@@ -46,8 +46,8 @@
     NSString *output = [outputPath copy];
     const std::string reference = referencePath.length > 0 ? std::string(referencePath.UTF8String) : std::string();
     // The model ships in the app bundle. Xcode compiles .mlpackage into .mlmodelc; either form is accepted.
-    NSString *modelPath = [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlmodelc"]
-        ?: [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlpackage"];
+    NSString *modelPath = [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1536_s16" ofType:@"mlmodelc"]
+        ?: [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1536_s16" ofType:@"mlpackage"];
     const std::string model = modelPath ? std::string(modelPath.UTF8String) : std::string();
     // AMT-S ships in the app bundle (CC BY-NC-SA weights; see third_party/AMT). If it is missing, the
     // ensemble falls back to the hybrid.

@@ -40,8 +40,8 @@ For MP4 input, the SDK encodes audio as AAC and omits subtitles. Matroska input 
 
 ## Learned pipeline
 
-1. **Flow.** The RIFE v4 IFNet (Core ML, FP16) predicts the bidirectional flows from the middle frame to each source frame, plus a blending mask. Its pyramid scales are 8, 4, 2, which suit 1440p. The model is 4.6 MB.
-2. **Acceleration.** Each pair's flow comes with the flows of its neighbours. The estimated acceleration `a = F[k-1] − F[k+1]` corrects the straight-line assumption by `0.5 · a · (t − t²)/2`. This is the quadratic-motion correction, at half strength.
+1. **Flow.** The RIFE v4 IFNet (Core ML, FP16) predicts the bidirectional flows from the middle frame to each source frame, plus a blending mask. Its block scales are 16, 8, 4: the flow is estimated at half the resolution of the earlier 8, 4, 2 model. The raw midframe scores 27.11 dB against 26.56 dB for 8, 4, 2 (12 pairs), and one call takes 59 ms against 131 ms. The input is the 1440p canvas padded to 1536 rows, and the flows and masks are cropped back. Scale 2 for the last block scores 27.23 dB raw but costs 125 ms per call, so it was not used.
+2. **Acceleration.** Each pair's flow comes with the flows of its neighbours. The estimated acceleration `a = F[k-1] − F[k+1]` corrects the straight-line assumption by `1.0 · a · (t − t²)/2`. This is the quadratic-motion correction at full strength. It was 0.5 before the half-resolution flow; the sweep on both clips (0 to 1.5) peaked at 1.0 in every mode.
 3. **Synthesis.** Both frames are warped along their flows, scaled to the requested time `t`. The learned mask blends them.
 4. **Harmonic fill.** Pixels whose two warps disagree by more than 40 levels are treated as occluded. They are filled by Jacobi iterations of Laplace's equation, from the reliable boundary. The fill is solved first on a quarter-resolution grid (15 iterations), then refined at full resolution (5 iterations). Measured against 120 and 40 iterations, the shorter schedule is 15% faster for the same quality; 30 low-resolution and no full-resolution iterations drop to 26.5 dB.
 
@@ -53,7 +53,7 @@ The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the bin
 
 ## Ensemble
 
-`--ensemble` (the default) averages three layers per pixel: the learned RIFE pipeline, the classical pipeline, and AMT-S (Li et al., CVPR 2023, CC BY-NC 4.0). AMT-S runs on the frames as they are and swapped by default (`FB_AMT_VARIANTS=2`). Up to four variants are available: swapped and flipped horizontally are added with 3 and 4. The sum and the other layers are averaged in one Metal kernel, `ensemble_rgba`, with a single rounding at the end.
+`--ensemble` (the default) averages three layers per pixel: the learned RIFE pipeline, the classical pipeline, and AMT-S (Li et al., CVPR 2023, CC BY-NC 4.0). AMT-S runs once per pair on the frames as they are by default (`FB_AMT_VARIANTS=1`, the fastest). `FB_AMT_VARIANTS=2` adds the swapped order, and 3 and 4 add the flipped variants. The sum and the other layers are averaged in one Metal kernel, `ensemble_rgba`, with a single rounding at the end.
 
 AMT-S is included: the code is in `third_party/AMT` (CC BY-NC 4.0) and the weights in `third_party/AMT/weights` (CC BY-NC-SA 4.0, see `WEIGHTS-LICENSE.md`). The Core ML model `models/AMT_S_1472x2560.mlpackage` was made with `tools/export_amt_coreml.py` and is verified against the PyTorch model: on a real 1440p pair the Core ML output matches PyTorch at 51 dB. The model takes 1472×2560 inputs (the 1440p canvas padded to a multiple of 64) and its flow estimation runs at a quarter of that resolution. The CMake build points the SDK at the bundled model. `--amt PATH` or `FB_AMT_MODEL` select another converted model.
 
@@ -67,7 +67,7 @@ Measured on the 49-pair benchmark (RGB PSNR, the same through the SDK):
 
 For reference: hybrid 27.81 dB (about 10 s), classical 27.27 dB (about 4 s). On AMT alone, the flipped variants add about 0.2 dB; inside the ensemble they add about 0.02 dB, because the other layers already cover most of that gain. Peak memory is about 1.4 GB. Both AMT licences are noncommercial, so the ensemble is for noncommercial use only.
 
-Where the time goes (the 2-variant default, 49 pairs): the RIFE predictions about 8 s on the GPU, AMT about 7 s on the GPU, the classical pass and the blends the rest, with the AMT and flow passes running concurrently. The GPU is the limit. Each model runs on the GPU alone: `MLComputePlan` reports every operation of RIFE and AMT on the GPU. AMT on the Neural Engine measured 790 ms per call (CPU and Neural Engine) against 65 ms on the GPU, because the Neural Engine falls back for many of its operations. Half-precision inputs gave no gain (67 ms against 65 ms). The CPU work that was the first hotspot (accumulating the AMT outputs, about 33 s before vectorisation) now takes under 0.5 s, using Accelerate.
+Where the time goes (the single-variant default, 49 pairs): the RIFE predictions and the AMT predictions share the GPU, and the classical pass runs alongside them. The GPU is the limit: on the GPU, a RIFE call takes 59 ms and an AMT call about 70 ms. Leaving the classical layer out of the ensemble saves about 1 s (9.0 s against 10.5 s) and costs 0.06 dB (28.41 against 28.47), so it stays in. AMT at one-eighth flow scale costs 1.1 dB (26.33 against 27.43 dB on 12 pairs), so it stays at a quarter. Eight-bit weight quantisation gives no speed gain on either model and adds a large error. Each model runs on the GPU alone: `MLComputePlan` reports every operation of RIFE and AMT on the GPU. AMT on the Neural Engine measured 790 ms per call (CPU and Neural Engine) against 65 ms on the GPU, because the Neural Engine falls back for many of its operations. Half-precision inputs gave no gain (67 ms against 65 ms). The CPU work that was the first hotspot (accumulating the AMT outputs, about 33 s before vectorisation) now takes under 0.5 s, using Accelerate.
 
 If the AMT model cannot be loaded, the ensemble runs as the hybrid and the result reports that AMT was not used.
 
@@ -79,7 +79,7 @@ Making the learned and ensemble methods work at any size needs Core ML models wi
 
 ## Hybrid
 
-`--hybrid` runs the learned pipeline and the classical pipeline on the same frames, in memory, and averages each inserted frame. The classical pass is a per-pair engine that the learned loop calls directly, so no intermediate file is written. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. The classical pass runs on a worker thread while the model runs, and the blend runs on the GPU. It takes about 10 s for 49 pairs, with peak memory of about 1.7 GB that does not grow with the video length.
+`--hybrid` runs the learned pipeline and the classical pipeline on the same frames, in memory, and averages each inserted frame. The classical pass is a per-pair engine that the learned loop calls directly, so no intermediate file is written. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. The classical pass runs on a worker thread while the model runs, and the blend runs on the GPU. It takes about 8 s for 49 pairs, with peak memory of about 1.4 GB that does not grow with the video length.
 
 ## Accuracy
 
@@ -87,12 +87,12 @@ Interpolation can only be measured against frames that exist. Take a clip, keep 
 
 | Clip (4 s and 3 s segments of the test video) | Classical | Learned | Hybrid (default) |
 |---|---|---|---|
-| Clip 1 (0–4 s, 49 frames) | 27.27 dB | 27.09 dB | **27.81 dB** |
-| Clip 2 (4–7 s, 37 frames) | — | 27.00 dB | — |
+| Clip 1 (0–4 s, 49 frames) | 27.27 dB | 27.84 dB | **28.29 dB** (ensemble 28.47 dB) |
+| Clip 2 (4–7 s, 37 frames) | 27.10 dB | 27.42 dB | 28.07 dB (ensemble 28.25 dB) |
 
 Reference points on clip 1: ffmpeg's `minterpolate` (motion-compensated) scored 24.1 dB, and a plain cross-fade 25.2 dB in luma PSNR. The original frames pass through the same encode and score about 49 dB. A synthetic exact-translation check reaches 42.5 dB, so the synthesis stage is sound and the remaining error comes from real motion.
 
-Runtime on the 1440p clip with the learned pipeline: about 0.18 s per pair, 8.6 s for 49 pairs, with peak memory of about 1.3 GB that does not grow with the length of the video. The model runs on the GPU alone, which measured about 2x faster than automatic placement. Two environment variables are for benchmarking only: `FB_PROFILE=1` prints per-stage timings, and `FB_COMPUTE_UNITS` (`gpu`, `cpu`, `ane`, or `all`) selects the Core ML compute units. The classical pipeline takes about 5 s for the same clip.
+Runtime on the 1440p clip with the learned pipeline: about 6 s for 49 pairs, with peak memory of about 1.4 GB that does not grow with the length of the video. The model runs on the GPU alone, which measured about 2x faster than automatic placement. Two environment variables are for benchmarking only: `FB_PROFILE=1` prints per-stage timings, and `FB_COMPUTE_UNITS` (`gpu`, `cpu`, `ane`, or `all`) selects the Core ML compute units. The classical pipeline takes about 5 s for the same clip.
 
 Settings from the sweep on clip 1 (RGB PSNR):
 
@@ -110,7 +110,7 @@ Other learned models were measured as well. IFRNet (MIT) scored 25.0 dB at scale
 
 ## Model
 
-`models/RIFE_2560x1440.mlpackage` is the RIFE v4 IFNet exported by `tools/export_rife_coreml.py`. Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_RIFE_MODEL_PATH` to override it.
+`models/RIFE_2560x1536_s16.mlpackage` is the RIFE v4 IFNet with block scales 16, 8, 4, exported by `tools/export_rife_coreml.py OUT H W 16,8,4` with a padded height of 1536. The weights are from the TensorForger/RIFE-safetensors re-host (MIT). Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_RIFE_MODEL_PATH` to override it.
 
 ## C++ API
 

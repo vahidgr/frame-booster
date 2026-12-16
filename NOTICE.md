@@ -5,8 +5,8 @@ purposes only. The components below keep their own licences.
 
 ## RIFE v4 (frame interpolation model), MIT
 
-The Core ML model `sdk/models/RIFE_2560x1440.mlpackage` and the copy in
-`frame-booster-app/RIFE_2560x1440.mlpackage` are a conversion of the RIFE v4 IFNet, Copyright (c) Megvii Inc.,
+The Core ML model `sdk/models/RIFE_2560x1536_s16.mlpackage` and the copy in
+`frame-booster-app/RIFE_2560x1536_s16.mlpackage` are a conversion of the RIFE v4 IFNet (block scales 16, 8, 4), Copyright (c) Megvii Inc.,
 released under the MIT License. The original code is at https://github.com/hzwer/ECCV2022-RIFE and
 https://github.com/hzwer/Practical-RIFE. The weights were obtained from the TensorForger/RIFE-safetensors
 re-host (MIT) at https://huggingface.co/TensorForger/RIFE-safetensors.

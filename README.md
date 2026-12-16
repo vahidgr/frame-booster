@@ -8,15 +8,15 @@ Four methods are available. The default is the **ensemble**, which needs the AMT
 
 | Method | What it does | PSNR, 49 inserted frames¹ | Time for 49 pairs² |
 |---|---|---|---|
-| Ensemble (default) | Averages three layers per pixel: learned (RIFE), classical, and AMT-S (plain and swapped) | **28.17 dB** | about 16 s |
-| Hybrid | Averages the learned and classical results for each inserted frame | 27.81 dB | about 10 s |
-| Learned | RIFE v4 optical flow on Core ML, with an acceleration correction and harmonic occlusion fill | 27.09 dB | about 9 s |
+| Ensemble (default) | Averages three layers per pixel: learned (RIFE), classical, and AMT-S | **28.47 dB** | about 10 s |
+| Hybrid | Averages the learned and classical results for each inserted frame | 28.29 dB | about 8 s |
+| Learned | RIFE v4 optical flow on Core ML at half resolution, with an acceleration correction and harmonic occlusion fill | 27.84 dB | about 6 s |
 | Classical | Metal-only dense optical flow (binomial pyramid, Lucas-Kanade, inverse-variance fusion) | 27.27 dB | about 4 s |
 
 ¹ Measured on the first 4 seconds of a 2560×1440 test video: every other frame is kept, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR, odd frames only). Higher is better.
 ² On the same 1440p clip on an Apple Silicon Mac.
 
-The ensemble is the best measured result that does not need the original frames at run time. It adds AMT-S, a second learned model, to the learned and classical layers. AMT-S is included in this repository under its own licences: the code is CC BY-NC 4.0 and the weights and the converted model are CC BY-NC-SA 4.0. The ensemble is therefore for noncommercial use only (see Licence). The CLI uses the bundled model by default; `--amt PATH` or `FB_AMT_MODEL` select another one. Memory use stays flat in the length of the video, at about 1.4 GB for the ensemble and 1.7 GB for the hybrid, and nothing is written to disk beyond the output.
+The ensemble is the best measured result that does not need the original frames at run time. It adds AMT-S, a second learned model, to the learned and classical layers. Its scores were measured on the benchmark clip and on a second clip of the same video (27.4, 28.1 and 28.3 dB for learned, hybrid and ensemble on the second clip). AMT-S is included in this repository under its own licences: the code is CC BY-NC 4.0 and the weights and the converted model are CC BY-NC-SA 4.0. The ensemble is therefore for noncommercial use only (see Licence). The CLI uses the bundled model by default; `--amt PATH` or `FB_AMT_MODEL` select another one. Memory use stays flat in the length of the video, at about 1.4 GB in every method, and nothing is written to disk beyond the output.
 
 ## Requirements
 

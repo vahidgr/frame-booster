@@ -1,15 +1,21 @@
 """Export RIFE v4 IFNet (MIT) to Core ML, returning the merged middle frame,
 the final bidirectional flows (middle -> frame0, middle -> frame1) and the mask.
-usage: export_rife.py OUT.mlpackage HEIGHT WIDTH"""
+usage: export_rife_coreml.py OUT.mlpackage HEIGHT WIDTH [SCALES]
+
+SCALES are the three IFNet block scales, default "8,4,2" (the original model). "16,8,4" runs the
+flow estimation at half resolution: about 27.1 dB raw against 26.6 dB for "8,4,2" on the benchmark
+clip, and the blocks are cheaper. HEIGHT must be a multiple of 128 for "16,8,4" (the flows are
+upsampled from 1/16 resolution).
+"""
 import sys, torch, torch.nn as nn
 from safetensors.torch import load_file
 import coremltools as ct
 import interpolation_model as im
 
 out_path, H, W = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+SCALES = [int(v) for v in (sys.argv[4] if len(sys.argv) > 4 else "8,4,2").split(",")]
 im.device, im.dtype = torch.device("cpu"), torch.float32
 net = im.IFNet(); net.load_state_dict(load_file("flownet.safetensors")); net.eval()
-SCALES = [8, 4, 2]
 
 class RifeMid(nn.Module):
     def __init__(self, net):

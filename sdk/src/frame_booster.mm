@@ -818,7 +818,7 @@ inline double nowSeconds() { return std::chrono::duration<double>(std::chrono::s
 constexpr uint32_t kCanvasHeight = 1440;
 // Strength of the acceleration correction. 0.5 was the best setting in the
 // benchmark sweep (see sdk/README.md).
-constexpr float kLearnedAccelScale = 0.5f;
+constexpr float kLearnedAccelScale = 1.0f;  // swept on both clips: 1.0 beats 0.5 by 0.2 dB in every mode
 // Warp disagreement, in 8-bit levels, above which a pixel is filled harmonically.
 constexpr float kHarmonicThreshold = 40.0f;
 constexpr unsigned kHarmonicIterations = 5;  // full-resolution refinement after the quarter-resolution solve
@@ -828,6 +828,9 @@ constexpr uint32_t kLowHeight = kCanvasHeight / 4;
 // AMT-S input height: the canvas height padded to a multiple of 64. The model's flow scale (0.25) is baked
 // into the converted Core ML model, which takes (1, 3, kAmtHeight, kCanvasWidth) inputs.
 constexpr uint32_t kAmtHeight = 1472;
+// RIFE input height: the canvas padded to a multiple of 128, so the half-resolution flow estimation
+// (block scales 16, 8, 4) divides evenly. Flows and masks are cropped back to the canvas height.
+constexpr uint32_t kModelHeight = 1536;
 constexpr unsigned kAmtVariantsMax = 4;  // plain, swapped, swapped and flipped, flipped
 
 struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t hasPrev, hasNext; };
@@ -857,8 +860,14 @@ MLModel* loadCoreMLModel(const std::string& configured) {
     return [MLModel modelWithContentsOfURL:compiled configuration:configuration error:&error];
 }
 
+// RIFE from an explicit path or the build-time default. Returns nil when the input shape is not the
+// one this code expects, so the learned methods fall back to classical instead of failing mid-video.
 MLModel* loadLearnedModel(const std::string& override) {
-    return loadCoreMLModel(override.empty() ? std::string(FB_RIFE_MODEL_PATH) : override);
+    MLModel* model = loadCoreMLModel(override.empty() ? std::string(FB_RIFE_MODEL_PATH) : override);
+    if (!model) return nil;
+    NSArray<NSNumber*>* shape = model.modelDescription.inputDescriptionsByName[@"img0"].multiArrayConstraint.shape;
+    if (shape.count != 4 || shape[2].unsignedIntValue != kModelHeight || shape[3].unsignedIntValue != kCanvasWidth) return nil;
+    return model;
 }
 
 // AMT-S from an explicit path or FB_AMT_MODEL. Returns nil when unset or when its input shape is not the
@@ -892,30 +901,28 @@ void padToCanvas(const uint8_t* source, uint32_t width, uint32_t height, uint8_t
     }
 }
 
+void fillPlanarInput(MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip);
+
 // Planar float input (1, 3, H, W) in 0...1 from a canvas-sized RGBA frame.
 MLMultiArray* makeModelInput(const uint8_t* canvas) {
     NSError* error = nil;
-    MLMultiArray* array = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(kCanvasHeight), @(kCanvasWidth)]
+    MLMultiArray* array = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(kModelHeight), @(kCanvasWidth)]
                                                      dataType:MLMultiArrayDataTypeFloat32 error:&error];
     if (!array) throw std::runtime_error("Could not allocate the model input");
-    float* planes = static_cast<float*>(array.dataPointer);
-    const size_t pixels = size_t(kCanvasWidth) * kCanvasHeight;
-    for (size_t i = 0; i < pixels; ++i) {
-        for (size_t c = 0; c < 3; ++c) planes[c * pixels + i] = canvas[i * 4 + c] / 255.0f;
-    }
+    fillPlanarInput(array, canvas, kModelHeight, false);
     return array;
 }
 
 // Fills an AMT input (1, 3, kAmtHeight, kCanvasWidth) in 0...1 from a canvas frame, one row at a time with
 // Accelerate: each channel is converted from interleaved bytes, scaled, and mirrored for flips. Rows below the
 // canvas repeat its last row (the model needs the padded height).
-void fillAmtInput(MLMultiArray* array, const uint8_t* canvas, bool flip) {
+void fillPlanarInput(MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip) {
     float* planes = static_cast<float*>(array.dataPointer);
     const size_t width = kCanvasWidth;
-    const size_t planeSize = size_t(kAmtHeight) * width;
+    const size_t planeSize = size_t(height) * width;
     const float scale = 1.0f / 255.0f;
     for (size_t c = 0; c < 3; ++c) {
-        for (uint32_t y = 0; y < kAmtHeight; ++y) {
+        for (uint32_t y = 0; y < height; ++y) {
             const uint32_t sy = std::min(y, kCanvasHeight - 1);
             float* row = planes + c * planeSize + size_t(y) * width;
             vDSP_vfltu8(canvas + size_t(sy) * width * 4 + c, 4, row, 1, width);
@@ -962,21 +969,21 @@ void accumulateAmt(MLMultiArray* mid, float* sum, bool flip) {
 void unpackModelOutputs(MLMultiArray* flow, MLMultiArray* mask, float* flowOut, float* maskOut) {
     // Both outputs are planar with contiguous planes in the shipped model (C order). Read them through
     // typed pointers, converting float16 when needed, and interleave into per-pixel float4 for the GPU.
-    const size_t pixels = size_t(kCanvasWidth) * kCanvasHeight;
+    const size_t pixels = size_t(kCanvasWidth) * kCanvasHeight;  // canvas rows; the model's extra rows are dropped
     const NSInteger planeStride = flow.strides[1].integerValue;
     const bool flowHalf = flow.dataType == MLMultiArrayDataTypeFloat16;
     const bool maskHalf = mask.dataType == MLMultiArrayDataTypeFloat16;
     const bool contiguous = flow.strides[3].integerValue == 1 && flow.strides[2].integerValue == kCanvasWidth &&
-                            planeStride == NSInteger(pixels) && mask.strides[3].integerValue == 1 &&
-                            mask.strides[2].integerValue == kCanvasWidth;
+                          planeStride == NSInteger(size_t(kModelHeight) * kCanvasWidth) && mask.strides[3].integerValue == 1 &&
+                          mask.strides[2].integerValue == kCanvasWidth;
     if (!contiguous) throw std::runtime_error("Unexpected model output layout");
     for (size_t c = 0; c < 4; ++c) {
         float* dst = flowOut + c;
         if (flowHalf) {
-            const __fp16* src = static_cast<const __fp16*>(flow.dataPointer) + c * pixels;
+            const __fp16* src = static_cast<const __fp16*>(flow.dataPointer) + c * planeStride;
             for (size_t i = 0; i < pixels; ++i) dst[i * 4] = float(src[i]);
         } else {
-            const float* src = static_cast<const float*>(flow.dataPointer) + c * pixels;
+            const float* src = static_cast<const float*>(flow.dataPointer) + c * planeStride;
             for (size_t i = 0; i < pixels; ++i) dst[i * 4] = src[i];
         }
     }
@@ -1048,7 +1055,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         id<MTLComputePipelineState> ensemblePipeline = pipeline(@"ensemble_rgba");
         id<MTLCommandQueue> queue = [device newCommandQueue];
         std::unique_ptr<ClassicalEngine> classical;
-        if (classicalBlend) {
+        // FB_NO_CLASSICAL=1 leaves the classical layer out of the ensemble (benchmarking only).
+        if (classicalBlend && !(useAmt && envValue("FB_NO_CLASSICAL", 0u) != 0)) {
             classical = std::make_unique<ClassicalEngine>(device, library, queue, kCanvasWidth, kCanvasHeight,
                                                           opt.inserts, classicalTuning(opt));
         }
@@ -1079,8 +1087,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         MLMultiArray* amtFlipA = nil;
         MLMultiArray* amtFlipB = nil;
         // Number of AMT variants per pair: 1 (plain), 2 (plain and swapped), 3 or 4 (adds flips).
-        // The default of 2 matches the four-variant ensemble within 0.02 dB at half the model calls.
-        const unsigned amtVariants = std::clamp(envValue("FB_AMT_VARIANTS", 2u), 1u, kAmtVariantsMax);
+        // The default of 1 is the fastest; 2 adds 0.02 dB for about 20% more time (see sdk/README.md).
+        const unsigned amtVariants = std::clamp(envValue("FB_AMT_VARIANTS", 1u), 1u, kAmtVariantsMax);
         if (useAmt) {
             NSError* arrayError = nil;
             NSArray* shape = @[@1, @3, @(kAmtHeight), @(kCanvasWidth)];
@@ -1171,11 +1179,11 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 const uint8_t* b = window[(p + 1) % 3].data();
                 // Each frame is converted once per orientation, then the four variants reuse the arrays.
                 const double tf = nowSeconds();
-                fillAmtInput(amtInputA, a, false);
-                fillAmtInput(amtInputB, b, false);
+                fillPlanarInput(amtInputA, a, kAmtHeight, false);
+                fillPlanarInput(amtInputB, b, kAmtHeight, false);
                 if (amtVariants > 2) {
-                    fillAmtInput(amtFlipA, a, true);
-                    fillAmtInput(amtFlipB, b, true);
+                    fillPlanarInput(amtFlipA, a, kAmtHeight, true);
+                    fillPlanarInput(amtFlipB, b, kAmtHeight, true);
                 }
                 gProfile[8] += nowSeconds() - tf;
                 struct Variant { MLMultiArray* first; MLMultiArray* second; bool flip; };
