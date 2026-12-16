@@ -61,8 +61,20 @@ The adopted settings also affect the layered methods (they use the classical lay
 
 Run time at 1440p: 3.00 s before, 3.12 s after (within run-to-run noise).
 
+## Harmonic occlusion fill (offline, first 24 pairs of one clip)
+
+The learned path fills pixels where the two warps disagree with a Laplace solve. The same fill on the classical
+synthesis (DIS flow, numpy blend) lowers the score: 43.26 dB without it, 43.14 dB with a 40-level threshold,
+42.83 dB with 20. Rejected; not implemented in the SDK.
+
+## Gap to the offline synthesis
+
+The offline numpy synthesis (43.3 dB on the first pair) looked better than the SDK (39.3 dB) on the same flow.
+The gap was the H.264 encoder: the encoded SDK output and the numpy output were compared on the same pair. Once
+the output is lossless, the SDK and the numpy version agree; the synthesis is not the problem.
+
 ## Next ideas (not yet tried)
 
-- Harmonic occlusion fill on the classical output, where both directions disagree (the learned path benefits from it).
 - Temporal prediction for the block search from the previous pair's flow (helps fast motion).
 - 4x4 block search at the finest level.
+- Occlusion-aware weights that use the forward-backward disagreement directly (not the warped error alone).
