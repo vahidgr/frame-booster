@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <fcntl.h>
 #include <future>
 #include <memory>
@@ -340,14 +341,6 @@ std::string temporaryOutputPath(const std::string& output) {
     const std::string temporaryName = destination.stem().string() + ".framebooster-" +
                                       std::to_string(getpid()) + destination.extension().string();
     return (destination.parent_path() / temporaryName).string();
-}
-
-bool isMp4Path(const std::string& output) {
-    std::string extension = std::filesystem::path(output).extension().string();
-    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char character) {
-        return static_cast<char>(std::tolower(character));
-    });
-    return extension == ".mp4" || extension == ".m4v";
 }
 
 bool isMp4Format(const std::string& format) {
@@ -1418,8 +1411,77 @@ Result runLearned(const Layout& L, MLModel* model, const std::string& input, con
 
 } // namespace
 
+namespace {
+
+// M3U playlists list media files (one per line, relative to the playlist). FFmpeg cannot open them, so they are
+// joined into one temporary Matroska copy with stream copy, and that copy is processed. The copy and the
+// concat list are removed when the run ends.
+bool isPlaylist(const std::string& path) {
+    std::string extension = std::filesystem::path(path).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return extension == ".m3u";
+}
+
+struct TemporaryFiles {
+    std::vector<std::string> paths;
+    ~TemporaryFiles() {
+        for (const auto& path : paths) removeFile(path);
+    }
+};
+
+std::string joinPlaylist(const std::string& playlist, const std::string& outputDirectory, TemporaryFiles& temporaries,
+                         const CancellationToken* cancellation) {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::path(playlist).parent_path();
+    const std::string tag = std::to_string(getpid());
+    const std::string list = (fs::path(outputDirectory) / (".framebooster-playlist-" + tag + ".txt")).string();
+    const std::string joined = (fs::path(outputDirectory) / (".framebooster-playlist-" + tag + ".mkv")).string();
+    temporaries.paths.push_back(list);
+    temporaries.paths.push_back(joined);
+
+    std::ifstream in(playlist);
+    if (!in) throw std::runtime_error("Cannot read playlist " + playlist);
+    std::ofstream out(list);
+    std::string line;
+    int entries = 0;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        fs::path entry = fs::path(line);
+        if (entry.is_relative()) entry = base / entry;
+        std::string escaped;
+        for (char c : entry.string()) {
+            if (c == '\'') escaped += "'\\''";
+            else escaped += c;
+        }
+        out << "file '" << escaped << "'\n";
+        ++entries;
+    }
+    out.close();
+    if (entries == 0) throw std::runtime_error("Playlist " + playlist + " lists no files");
+    const std::string ffmpeg = executable(FB_FFMPEG_PATH, "ffmpeg");
+    capture(quote(ffmpeg) + " -v error -y -f concat -safe 0 -i " + quote(list) + " -map 0 -c copy " + quote(joined), cancellation);
+    return joined;
+}
+
+}  // namespace
+
+Result interpolate_video_file(const std::string& input, const std::string& output, const Options& opt,
+                              const ProgressCallback& progress, const CancellationToken* cancellation);
+
 Result interpolate_video(const std::string& input, const std::string& output, const Options& opt,
                          const ProgressCallback& progress, const CancellationToken* cancellation) {
+    if (!isPlaylist(input)) return interpolate_video_file(input, output, opt, progress, cancellation);
+    TemporaryFiles temporaries;
+    const std::string directory = std::filesystem::path(output).parent_path().string();
+    const std::string joined = joinPlaylist(input, directory.empty() ? "." : directory, temporaries, cancellation);
+    return interpolate_video_file(joined, output, opt, progress, cancellation);
+}
+
+Result interpolate_video_file(const std::string& input, const std::string& output, const Options& opt,
+                              const ProgressCallback& progress, const CancellationToken* cancellation) {
     if (opt.inserts < 1 || opt.inserts > 8) throw std::invalid_argument("inserts must be between 1 and 8");
     if (opt.search_radius < 1 || opt.search_radius > 64) throw std::invalid_argument("search_radius must be between 1 and 64");
     checkCancellation(cancellation);
@@ -1466,15 +1528,12 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         }
         if (!width || !height) throw std::runtime_error("Input has no readable video stream");
 
-        // Keep the destination name aligned with the source container. The SDK
-        // callers may still pass a generic or mismatched extension.
-        if (inputFormat.find("matroska") != std::string::npos) {
-            actualOutput = (std::filesystem::path(output).parent_path() /
-                (std::filesystem::path(output).stem().string() + ".mkv")).string();
-        } else if (isMp4Format(inputFormat)) {
-            actualOutput = (std::filesystem::path(output).parent_path() /
-                (std::filesystem::path(output).stem().string() + ".mp4")).string();
-        }
+        // One rule for the container, and the file name always matches it. MP4-family inputs (mp4, mov, m4v,
+        // 3gp) give MP4; every other input (Matroska, WebM, AVI, MPEG-TS, FLV, HLS, ...) gives Matroska, which
+        // holds any codec the copied audio and subtitles use. Lossless output is always Matroska.
+        const bool mp4Container = !opt.lossless && isMp4Format(inputFormat);
+        actualOutput = (std::filesystem::path(output).parent_path() /
+            (std::filesystem::path(output).stem().string() + (mp4Container ? ".mp4" : ".mkv"))).string();
 
         const auto slash = frameRate.find('/');
         const std::string rateNumerator = slash == std::string::npos ? frameRate : frameRate.substr(0, slash);
@@ -1486,7 +1545,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         const long long outputNumerator = std::stoll(rateNumerator) * (opt.inserts + 1);
         const std::string outputRate = std::to_string(outputNumerator) + "/" + rateDenominator;
         const uint64_t estimatedFrames = duration > 0 ? uint64_t(duration * fps + 0.5) : 0;
-        const bool mp4Output = isMp4Format(inputFormat) || (!inputFormat.empty() && isMp4Path(input));
+        const bool mp4Output = mp4Container;
         ReferenceScorer scorer;
         if (!opt.reference_path.empty()) {
             scorer.start(ffmpeg, ffprobe, opt.reference_path, width, height, uint64_t(opt.inserts) + 1, cancellation);

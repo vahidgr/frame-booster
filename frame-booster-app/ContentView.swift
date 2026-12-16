@@ -2,6 +2,11 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Containers the SDK reads: anything FFmpeg opens, plus M3U playlists of media files (joined by the SDK).
+/// MP4-family inputs give MP4 output; everything else gives MKV (see sdk/README.md).
+let supportedInputExtensions = ["mp4", "mov", "m4v", "3gp", "mkv", "webm", "avi", "ts", "mts", "m2ts",
+                                "mpg", "mpeg", "flv", "wmv", "m3u8", "m3u"]
+
 struct ContentView: View {
     @State private var inputURL: URL?
     @State private var referenceURL: URL?
@@ -131,7 +136,7 @@ struct ContentView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.movie] + ["mkv", "mp4"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = [.movie] + supportedInputExtensions.compactMap { UTType(filenameExtension: $0) }
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         inputURL = url
@@ -146,7 +151,7 @@ struct ContentView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.movie] + ["mkv", "mp4"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = [.movie] + supportedInputExtensions.compactMap { UTType(filenameExtension: $0) }
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
         referenceURL = url
