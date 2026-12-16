@@ -50,6 +50,18 @@ maximum resident set size reported by `/usr/bin/time -l`; the encoder runs as a 
 |---|---|
 | Refinement buffers shared across pyramid levels | classical engine buffers 1089 MB -> 979 MB at 4K; six-clip score unchanged (32.287 dB) |
 
+## Default changed: memory first
+
+The x264 default is now `rc-lookahead=20:threads=4` (decided by the maintainer). Measured with the final code:
+
+| Run (4K) | Before (encoder defaults) | Now (memory default) |
+|---|---|---|
+| Ensemble | 16.0 s, 2.55 GB | 16.3 s, 1.96 GB |
+| Classical | 7.2 s, 3.17 GB | 10.4 s, 1.82 GB |
+
+The time cost falls almost entirely on classical, where the encoder is the bottleneck. The ensemble is limited by
+the Core ML models, so it barely changes. 720p keeps AMT at flow scale 0.5 (quality first).
+
 ## Next steps
 
 - Half-precision flow storage (about 65 MB at 4K).
