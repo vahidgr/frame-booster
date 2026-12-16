@@ -3,7 +3,43 @@
 Goal: enhance a compressed video (remove block and mosquito artifacts, keep or add sharpness) with
 classical mathematics, same resolution, optional upscale later. Kept separate from the SDK in `sdk/`.
 
-## Test setup
+## Reference update: user-supplied 720p original (supersedes the Commons reference above)
+
+The user supplied `test-subjects/720p.mkv` (H.264 Main, 1280x720, 1.58 Mb/s, same 19:47 duration) as the reference.
+Check: the 1080p test file scaled to 720p matches it at 37.3 dB on frame 300, so they are the same content, aligned.
+Single-frame check at 1080p: the test file vs the 720p reference upscaled with Lanczos or bicubic: 37.4 / 37.5 dB.
+So the test file is the reference, upscaled and then compressed.
+
+Segments (12 s, 288 frames, cut from the same times in both files): `data/ref720/` (not tracked).
+- Main test: `bad1080_t300.mkv` (the user's file) vs `ref1080_up_t300.mkv` (reference, Lanczos to 1080p).
+- Control at native 720p: `ref720_t300.mkv` (no scoring yet; no 720p encode made from it).
+
+Baseline (test file vs upscaled reference, full 288 frames, t=300): PSNR 41.08, SSIM 0.9762, sharpness 159.0,
+blockiness 1.006. The upscaled reference alone: sharpness 156.2, blockiness 1.005.
+
+Grid blockiness averaged over the segment shows no excess at periods 8, 16, 32 or 64 (values 0.99 to 1.00), so the
+visible squares are local, not a whole-frame grid. A full scan (one frame per second, 1187 frames, `research/scan_full.py`)
+gave mean blockiness 1.016 (period 8) and 1.014 (period 16), with strongest seconds near 1186, 1124, 128, 602, 105, 601.
+Stills of 105 s and 601 s show ordinary scenes. I did not confirm the squares in a still image, so the source of
+what the user sees is still open. Per-frame analysis of motion is the next step.
+
+Denoising on the 48-frame segment at t=300 (PSNR / SSIM / sharpness):
+
+| step | PSNR dB | SSIM | sharpness |
+|---|---|---|---|
+| baseline | 41.571 | 0.97683 | 138.3 |
+| TV lambda 3 | 41.866 | 0.97901 | 135.1 |
+| TV lambda 6 | 41.920 | 0.97933 | 132.5 |
+| temporal r=1 h=12 | 41.811 | 0.97816 | 136.0 |
+| temporal + TV lambda 6 | 41.981 | 0.97948 | 130.6 |
+
+Caveat: the reference is an upscaled 720p source, so it has little high-frequency detail. Smoothing steps score well
+against it. The gains above are therefore likely overstated. A native-720p control (an encode of the 720p
+reference, scored at 720p) is needed to check.
+
+## Superseded: Commons-based reference (first pass)
+
+## Test setup (first pass, superseded)
 
 - Test subject given by the user: `test-subjects/1080p_x265_bad_quality.mkv` (HEVC Main 10, 1920x1080, 24000/1001 fps,
   about 1050 kb/s, 19:47). No clean original was supplied.
