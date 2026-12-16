@@ -34,8 +34,8 @@
 #ifndef FB_FFPROBE_PATH
 #define FB_FFPROBE_PATH "ffprobe"
 #endif
-#ifndef FB_RIFE_MODEL_PATH
-#define FB_RIFE_MODEL_PATH ""
+#ifndef FB_MODELS_DIR
+#define FB_MODELS_DIR ""
 #endif
 #ifndef FB_METALLIB_PATH
 #define FB_METALLIB_PATH ""
@@ -812,10 +812,34 @@ ClassicalTuning classicalTuning(const Options& opt) {
 // Learned pipeline: RIFE v4 flows from a Core ML model, then Metal synthesis.
 // ---------------------------------------------------------------------------
 
-constexpr uint32_t kCanvasWidth = 2560;
+// Frame layouts the learned methods support. A video uses the smallest layout that holds it; each layout has its
+// own RIFE and AMT models. canvas = the size frames are padded to; model height = the RIFE input height (a
+// multiple of 64 for the scales used); AMT height = its input height. Scales: RIFE block scales (16,8,4 unless
+// noted) and AMT flow scale (0.25 unless noted) were measured best per size on that size's test clip (see
+// sdk/README.md); the model names carry any non-default scale.
+struct Layout {
+    uint32_t width, height;       // canvas (frame) size
+    uint32_t modelHeight;         // RIFE input height; flows and masks are cropped back to height
+    uint32_t amtHeight;           // AMT input height; its output is cropped back to height
+    const char* rifeName;         // RIFE model stem
+    const char* amtName;          // AMT model stem
+};
+constexpr Layout kLayouts[] = {
+    {1280, 720, 768, 768, "RIFE_1280x768_s8", "AMT_S_768x1280_s05"},
+    {1920, 1080, 1088, 1088, "RIFE_1920x1088_s16", "AMT_S_1088x1920"},
+    {2560, 1440, 1536, 1472, "RIFE_2560x1536_s16", "AMT_S_1472x2560"},
+    {3840, 2160, 2176, 2176, "RIFE_3840x2176_s32", "AMT_S_2176x3840_s0125"},
+};
+// The smallest layout that holds the video, or nullptr when the video is larger than the largest.
+const Layout* chooseLayout(uint32_t width, uint32_t height) {
+    for (const Layout& layout : kLayouts) {
+        if (width <= layout.width && height <= layout.height) return &layout;
+    }
+    return nullptr;
+}
+
 double gProfile[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};  // prepare, model, unpack, synthesis, classical, write, prepare-both, amt (seconds)
 inline double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-constexpr uint32_t kCanvasHeight = 1440;
 // Strength of the acceleration correction. 0.5 was the best setting in the
 // benchmark sweep (see sdk/README.md).
 constexpr float kLearnedAccelScale = 1.0f;  // swept on both clips: 1.0 beats 0.5 by 0.2 dB in every mode
@@ -823,14 +847,6 @@ constexpr float kLearnedAccelScale = 1.0f;  // swept on both clips: 1.0 beats 0.
 constexpr float kHarmonicThreshold = 40.0f;
 constexpr unsigned kHarmonicIterations = 5;  // full-resolution refinement after the quarter-resolution solve
 constexpr unsigned kLowHarmonicIterations = 15;  // quarter-resolution solve
-constexpr uint32_t kLowWidth = kCanvasWidth / 4;
-constexpr uint32_t kLowHeight = kCanvasHeight / 4;
-// AMT-S input height: the canvas height padded to a multiple of 64. The model's flow scale (0.25) is baked
-// into the converted Core ML model, which takes (1, 3, kAmtHeight, kCanvasWidth) inputs.
-constexpr uint32_t kAmtHeight = 1472;
-// RIFE input height: the canvas padded to a multiple of 128, so the half-resolution flow estimation
-// (block scales 16, 8, 4) divides evenly. Flows and masks are cropped back to the canvas height.
-constexpr uint32_t kModelHeight = 1536;
 constexpr unsigned kAmtVariantsMax = 4;  // plain, swapped, swapped and flipped, flipped
 
 struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t hasPrev, hasNext; };
@@ -862,68 +878,75 @@ MLModel* loadCoreMLModel(const std::string& configured) {
 
 // RIFE from an explicit path or the build-time default. Returns nil when the input shape is not the
 // one this code expects, so the learned methods fall back to classical instead of failing mid-video.
-MLModel* loadLearnedModel(const std::string& override) {
-    MLModel* model = loadCoreMLModel(override.empty() ? std::string(FB_RIFE_MODEL_PATH) : override);
+// Model files are looked up by stem in the model directory: <stem>.mlmodelc, then <stem>.mlpackage.
+std::string modelFile(const std::string& directory, const char* stem) {
+    for (const char* extension : {".mlmodelc", ".mlpackage"}) {
+        const std::string candidate = directory + "/" + stem + extension;
+        if ([[NSFileManager defaultManager] fileExistsAtPath:[NSString stringWithUTF8String:candidate.c_str()]]) return candidate;
+    }
+    return "";
+}
+
+MLModel* loadLearnedModel(const Layout& L, const std::string& override, const std::string& directory) {
+    const std::string path = override.empty() ? modelFile(directory, L.rifeName) : override;
+    MLModel* model = loadCoreMLModel(path);
     if (!model) return nil;
     NSArray<NSNumber*>* shape = model.modelDescription.inputDescriptionsByName[@"img0"].multiArrayConstraint.shape;
-    if (shape.count != 4 || shape[2].unsignedIntValue != kModelHeight || shape[3].unsignedIntValue != kCanvasWidth) return nil;
+    if (shape.count != 4 || shape[2].unsignedIntValue != L.modelHeight || shape[3].unsignedIntValue != L.width) return nil;
     return model;
 }
 
 // AMT-S from an explicit path or FB_AMT_MODEL. Returns nil when unset or when its input shape is not the
 // one this code was written for, so the ensemble falls back instead of failing mid-video.
-#ifndef FB_AMT_MODEL_PATH
-#define FB_AMT_MODEL_PATH ""
-#endif
-MLModel* loadAmtModel(const std::string& override) {
+MLModel* loadAmtModel(const Layout& L, const std::string& override, const std::string& directory) {
     std::string configured = override;
     if (configured.empty()) {
         if (const char* env = std::getenv("FB_AMT_MODEL")) configured = env;
     }
-    if (configured.empty()) configured = FB_AMT_MODEL_PATH;
+    if (configured.empty()) configured = modelFile(directory, L.amtName);
     MLModel* model = loadCoreMLModel(configured);
     if (!model) return nil;
     MLFeatureDescription* input = model.modelDescription.inputDescriptionsByName[@"img0"];
     NSArray<NSNumber*>* shape = input.multiArrayConstraint.shape;
-    if (shape.count != 4 || shape[2].unsignedIntValue != kAmtHeight || shape[3].unsignedIntValue != kCanvasWidth) return nil;
+    if (shape.count != 4 || shape[2].unsignedIntValue != L.amtHeight || shape[3].unsignedIntValue != L.width) return nil;
     return model;
 }
 
 // Pads a decoded RGBA frame to the model canvas by repeating its edge pixels.
-void padToCanvas(const uint8_t* source, uint32_t width, uint32_t height, uint8_t* canvas) {
-    for (uint32_t y = 0; y < kCanvasHeight; ++y) {
+void padToCanvas(const Layout& L, const uint8_t* source, uint32_t width, uint32_t height, uint8_t* canvas) {
+    for (uint32_t y = 0; y < L.height; ++y) {
         const uint32_t sy = std::min(y, height - 1);
-        for (uint32_t x = 0; x < kCanvasWidth; ++x) {
+        for (uint32_t x = 0; x < L.width; ++x) {
             const uint32_t sx = std::min(x, width - 1);
-            std::memcpy(canvas + (size_t(y) * kCanvasWidth + x) * 4,
+            std::memcpy(canvas + (size_t(y) * L.width + x) * 4,
                         source + (size_t(sy) * width + sx) * 4, 4);
         }
     }
 }
 
-void fillPlanarInput(MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip);
+void fillPlanarInput(const Layout& L, MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip);
 
 // Planar float input (1, 3, H, W) in 0...1 from a canvas-sized RGBA frame.
-MLMultiArray* makeModelInput(const uint8_t* canvas) {
+MLMultiArray* makeModelInput(const Layout& L, const uint8_t* canvas) {
     NSError* error = nil;
-    MLMultiArray* array = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(kModelHeight), @(kCanvasWidth)]
+    MLMultiArray* array = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(L.modelHeight), @(L.width)]
                                                      dataType:MLMultiArrayDataTypeFloat32 error:&error];
     if (!array) throw std::runtime_error("Could not allocate the model input");
-    fillPlanarInput(array, canvas, kModelHeight, false);
+    fillPlanarInput(L, array, canvas, L.modelHeight, false);
     return array;
 }
 
-// Fills an AMT input (1, 3, kAmtHeight, kCanvasWidth) in 0...1 from a canvas frame, one row at a time with
+// Fills an AMT input (1, 3, L.amtHeight, L.width) in 0...1 from a canvas frame, one row at a time with
 // Accelerate: each channel is converted from interleaved bytes, scaled, and mirrored for flips. Rows below the
 // canvas repeat its last row (the model needs the padded height).
-void fillPlanarInput(MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip) {
+void fillPlanarInput(const Layout& L, MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip) {
     float* planes = static_cast<float*>(array.dataPointer);
-    const size_t width = kCanvasWidth;
+    const size_t width = L.width;
     const size_t planeSize = size_t(height) * width;
     const float scale = 1.0f / 255.0f;
     for (size_t c = 0; c < 3; ++c) {
         for (uint32_t y = 0; y < height; ++y) {
-            const uint32_t sy = std::min(y, kCanvasHeight - 1);
+            const uint32_t sy = std::min(y, L.height - 1);
             float* row = planes + c * planeSize + size_t(y) * width;
             vDSP_vfltu8(canvas + size_t(sy) * width * 4 + c, 4, row, 1, width);
             vDSP_vsmul(row, 1, &scale, row, 1, width);
@@ -932,12 +955,12 @@ void fillPlanarInput(MLMultiArray* array, const uint8_t* canvas, uint32_t height
     }
 }
 
-// Adds one AMT prediction (1, 3, kAmtHeight, kCanvasWidth, in 0...1) to the planar float sum (three planes of
+// Adds one AMT prediction (1, 3, L.amtHeight, L.width, in 0...1) to the planar float sum (three planes of
 // canvas pixels) over the canvas rows, with vector adds. A flipped prediction is mirrored back into place.
-void accumulateAmt(MLMultiArray* mid, float* sum, bool flip) {
-    const size_t width = kCanvasWidth;
-    const size_t planeSize = size_t(kAmtHeight) * width;
-    const size_t canvasPixels = size_t(kCanvasWidth) * kCanvasHeight;
+void accumulateAmt(const Layout& L, MLMultiArray* mid, float* sum, bool flip) {
+    const size_t width = L.width;
+    const size_t planeSize = size_t(L.amtHeight) * width;
+    const size_t canvasPixels = size_t(L.width) * L.height;
     const bool half = mid.dataType == MLMultiArrayDataTypeFloat16;
     if ((!half && mid.dataType != MLMultiArrayDataTypeFloat32) || mid.strides[3].integerValue != 1 ||
         mid.strides[2].integerValue != NSInteger(width)) {
@@ -946,7 +969,7 @@ void accumulateAmt(MLMultiArray* mid, float* sum, bool flip) {
     static thread_local std::vector<float> row;
     row.resize(width);
     for (size_t c = 0; c < 3; ++c) {
-        for (uint32_t y = 0; y < kCanvasHeight; ++y) {
+        for (uint32_t y = 0; y < L.height; ++y) {
             // Model output is float16 in the shipped model: widen each row, then add (vector operations).
             const size_t offset = c * planeSize + size_t(y) * width;
             const float* src;
@@ -966,16 +989,16 @@ void accumulateAmt(MLMultiArray* mid, float* sum, bool flip) {
 
 // Reads a model output array into the flow buffer (float4 per pixel: F0.xy, F1.zw)
 // and the mask buffer, honouring the array's strides and float16 output.
-void unpackModelOutputs(MLMultiArray* flow, MLMultiArray* mask, float* flowOut, float* maskOut) {
+void unpackModelOutputs(const Layout& L, MLMultiArray* flow, MLMultiArray* mask, float* flowOut, float* maskOut) {
     // Both outputs are planar with contiguous planes in the shipped model (C order). Read them through
     // typed pointers, converting float16 when needed, and interleave into per-pixel float4 for the GPU.
-    const size_t pixels = size_t(kCanvasWidth) * kCanvasHeight;  // canvas rows; the model's extra rows are dropped
+    const size_t pixels = size_t(L.width) * L.height;  // canvas rows; the model's extra rows are dropped
     const NSInteger planeStride = flow.strides[1].integerValue;
     const bool flowHalf = flow.dataType == MLMultiArrayDataTypeFloat16;
     const bool maskHalf = mask.dataType == MLMultiArrayDataTypeFloat16;
-    const bool contiguous = flow.strides[3].integerValue == 1 && flow.strides[2].integerValue == kCanvasWidth &&
-                          planeStride == NSInteger(size_t(kModelHeight) * kCanvasWidth) && mask.strides[3].integerValue == 1 &&
-                          mask.strides[2].integerValue == kCanvasWidth;
+    const bool contiguous = flow.strides[3].integerValue == 1 && flow.strides[2].integerValue == L.width &&
+                          planeStride == NSInteger(size_t(L.modelHeight) * L.width) && mask.strides[3].integerValue == 1 &&
+                          mask.strides[2].integerValue == L.width;
     if (!contiguous) throw std::runtime_error("Unexpected model output layout");
     for (size_t c = 0; c < 4; ++c) {
         float* dst = flowOut + c;
@@ -998,7 +1021,7 @@ void unpackModelOutputs(MLMultiArray* flow, MLMultiArray* mask, float* flowOut, 
 // Learned interpolation. Pairs are processed with a three-frame window: the
 // flow for pair q is computed when frame q+1 arrives, and pair q-1 is
 // synthesised then, because its acceleration needs the flows on both sides.
-Result runLearned(MLModel* model, const std::string& input, const std::string& output,
+Result runLearned(const Layout& L, MLModel* model, const std::string& input, const std::string& output,
                   uint32_t width, uint32_t height, double fps, const std::string& outputRate,
                   uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
                   const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation,
@@ -1057,19 +1080,19 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         std::unique_ptr<ClassicalEngine> classical;
         // FB_NO_CLASSICAL=1 leaves the classical layer out of the ensemble (benchmarking only).
         if (classicalBlend && !(useAmt && envValue("FB_NO_CLASSICAL", 0u) != 0)) {
-            classical = std::make_unique<ClassicalEngine>(device, library, queue, kCanvasWidth, kCanvasHeight,
+            classical = std::make_unique<ClassicalEngine>(device, library, queue, L.width, L.height,
                                                           opt.inserts, classicalTuning(opt));
         }
 
-        const size_t canvasBytes = size_t(kCanvasWidth) * kCanvasHeight * 4;
-        const size_t canvasPixels = size_t(kCanvasWidth) * kCanvasHeight;
+        const size_t canvasBytes = size_t(L.width) * L.height * 4;
+        const size_t canvasPixels = size_t(L.width) * L.height;
         auto makeBuffer = [&](size_t length) {
             return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
         };
         id<MTLBuffer> frameA = makeBuffer(canvasBytes), frameB = makeBuffer(canvasBytes);
         id<MTLBuffer> synthesised = makeBuffer(canvasPixels * 16);
         id<MTLBuffer> harmonicEven = makeBuffer(canvasPixels * 16), harmonicOdd = makeBuffer(canvasPixels * 16);
-        const size_t lowPixels = size_t(kLowWidth) * kLowHeight;
+        const size_t lowPixels = size_t((L.width / 4)) * (L.height / 4);
         id<MTLBuffer> lowFixed = makeBuffer(lowPixels * 16), lowEven = makeBuffer(lowPixels * 16), lowOdd = makeBuffer(lowPixels * 16);
         std::vector<id<MTLBuffer>> flows, masks, outputs;
         for (int slot = 0; slot < 3; ++slot) {
@@ -1091,7 +1114,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
         const unsigned amtVariants = std::clamp(envValue("FB_AMT_VARIANTS", 1u), 1u, kAmtVariantsMax);
         if (useAmt) {
             NSError* arrayError = nil;
-            NSArray* shape = @[@1, @3, @(kAmtHeight), @(kCanvasWidth)];
+            NSArray* shape = @[@1, @3, @(L.amtHeight), @(L.width)];
             amtInputA = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
             amtInputB = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
             if (!amtInputA || !amtInputB) throw std::runtime_error("Could not allocate the AMT input");
@@ -1109,7 +1132,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             if (!readFrame(decoder.stream(), decoded, cancellation)) return false;
             const double t0 = nowSeconds();
             window[index % 3].resize(canvasBytes);
-            padToCanvas(decoded.data(), width, height, window[index % 3].data());
+            padToCanvas(L, decoded.data(), width, height, window[index % 3].data());
             gProfile[0] += nowSeconds() - t0;
             return true;
         };
@@ -1120,13 +1143,13 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             const double tWrite = nowSeconds();
             const uint8_t* source = static_cast<const uint8_t*>([buffer contents]);
             for (uint32_t y = 0; y < height; ++y) {
-                std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * kCanvasWidth * 4, size_t(width) * 4);
+                std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * L.width * 4, size_t(width) * 4);
             }
             if (partnerBuffer) {
                 const uint8_t* other = static_cast<const uint8_t*>([partnerBuffer contents]);
                 for (uint32_t y = 0; y < height; ++y) {
                     uint8_t* row = cropped.data() + size_t(y) * width * 4;
-                    const uint8_t* partnerRow = other + size_t(y) * kCanvasWidth * 4;
+                    const uint8_t* partnerRow = other + size_t(y) * L.width * 4;
                     for (size_t i = 0; i < size_t(width) * 4; ++i) {
                         row[i] = static_cast<uint8_t>((int(row[i]) + int(partnerRow[i]) + 1) / 2);
                     }
@@ -1150,8 +1173,8 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 const double t0model = nowSeconds();
                 // Planar inputs are rebuilt per pair rather than cached, which saves about 130 MB of RAM.
                 const double tPrep = nowSeconds();
-                MLMultiArray* img0 = makeModelInput(window[q % 3].data());
-                MLMultiArray* img1 = makeModelInput(window[(q + 1) % 3].data());
+                MLMultiArray* img0 = makeModelInput(L, window[q % 3].data());
+                MLMultiArray* img1 = makeModelInput(L, window[(q + 1) % 3].data());
                 gProfile[6] += nowSeconds() - tPrep;
                 NSDictionary* features = @{@"img0": img0, @"img1": img1};
                 NSError* error = nil;
@@ -1162,7 +1185,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 MLMultiArray* mask = [prediction featureValueForName:@"mask"].multiArrayValue;
                 const double t1 = nowSeconds();
                 gProfile[1] += t1 - t0model;
-                unpackModelOutputs(flow, mask, static_cast<float*>([flows[q % 3] contents]),
+                unpackModelOutputs(L, flow, mask, static_cast<float*>([flows[q % 3] contents]),
                                    static_cast<float*>([masks[q % 3] contents]));
                 gProfile[2] += nowSeconds() - t1;
             }
@@ -1179,11 +1202,11 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 const uint8_t* b = window[(p + 1) % 3].data();
                 // Each frame is converted once per orientation, then the four variants reuse the arrays.
                 const double tf = nowSeconds();
-                fillPlanarInput(amtInputA, a, kAmtHeight, false);
-                fillPlanarInput(amtInputB, b, kAmtHeight, false);
+                fillPlanarInput(L, amtInputA, a, L.amtHeight, false);
+                fillPlanarInput(L, amtInputB, b, L.amtHeight, false);
                 if (amtVariants > 2) {
-                    fillPlanarInput(amtFlipA, a, kAmtHeight, true);
-                    fillPlanarInput(amtFlipB, b, kAmtHeight, true);
+                    fillPlanarInput(L, amtFlipA, a, L.amtHeight, true);
+                    fillPlanarInput(L, amtFlipB, b, L.amtHeight, true);
                 }
                 gProfile[8] += nowSeconds() - tf;
                 struct Variant { MLMultiArray* first; MLMultiArray* second; bool flip; };
@@ -1201,7 +1224,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     MLMultiArray* mid = [prediction featureValueForName:@"mid"].multiArrayValue;
                     gProfile[9] += nowSeconds() - tp;
                     const double ta = nowSeconds();
-                    accumulateAmt(mid, sum, v.flip);
+                    accumulateAmt(L, mid, sum, v.flip);
                     gProfile[10] += nowSeconds() - ta;
                 }
             }
@@ -1219,7 +1242,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             id<MTLCommandBuffer> commandBuffer = [queue commandBuffer];
             id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
             if (!commandBuffer || !encoder) throw std::runtime_error("Could not create a Metal command encoder");
-            const MTLSize grid = MTLSizeMake(kCanvasWidth, kCanvasHeight, 1);
+            const MTLSize grid = MTLSizeMake(L.width, L.height, 1);
             const MTLSize tile = MTLSizeMake(8, 8, 1);
             auto dispatch = [&](id<MTLComputePipelineState> state, MTLSize size, const auto& bind) {
                 [encoder setComputePipelineState:state];
@@ -1230,7 +1253,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
             const size_t current = p % 3, previous = (p + 2) % 3, next = (p + 1) % 3;
             for (unsigned index = 0; index < opt.inserts; ++index) {
                 const float t = float(index + 1) / float(opt.inserts + 1);
-                const LearnedParams params{kCanvasWidth, kCanvasHeight, t, accelScale,
+                const LearnedParams params{L.width, L.height, t, accelScale,
                                            hasPrev ? 1u : 0u, hasNext ? 1u : 0u};
                 dispatch(synthesisPipeline, grid, [&] {
                     [encoder setBuffer:frameA offset:0 atIndex:0];
@@ -1243,9 +1266,9 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBytes:&params length:sizeof(params) atIndex:7];
                 });
                 // Harmonic fill: quarter-resolution solve, nearest upsampling, full-resolution refinement.
-                const HarmonicScale scale{kCanvasWidth, kCanvasHeight, kLowWidth, kLowHeight, harmThreshold};
-                const MTLSize lowGrid = MTLSizeMake(kLowWidth, kLowHeight, 1);
-                const HarmonicParams lowParams{kLowWidth, kLowHeight, harmThreshold};
+                const HarmonicScale scale{L.width, L.height, (L.width / 4), (L.height / 4), harmThreshold};
+                const MTLSize lowGrid = MTLSizeMake((L.width / 4), (L.height / 4), 1);
+                const HarmonicParams lowParams{(L.width / 4), (L.height / 4), harmThreshold};
                 dispatch(harmonicDownPipeline, lowGrid, [&] {
                     [encoder setBuffer:synthesised offset:0 atIndex:0];
                     [encoder setBuffer:lowFixed offset:0 atIndex:1];
@@ -1268,7 +1291,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                     [encoder setBuffer:harmonicEven offset:0 atIndex:2];
                     [encoder setBytes:&scale length:sizeof(scale) atIndex:3];
                 });
-                const HarmonicParams harmonic{kCanvasWidth, kCanvasHeight, harmThreshold};
+                const HarmonicParams harmonic{L.width, L.height, harmThreshold};
                 id<MTLBuffer> source = harmonicEven;
                 for (unsigned iteration = 0; iteration < harmFull; ++iteration) {
                     id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicOdd : harmonicEven;
@@ -1283,7 +1306,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                 dispatch(rgbaPipeline, grid, [&] {
                     [encoder setBuffer:source offset:0 atIndex:0];
                     [encoder setBuffer:outputs[index] offset:0 atIndex:1];
-                    const ImageParams image{kCanvasWidth, kCanvasHeight};
+                    const ImageParams image{L.width, L.height};
                     [encoder setBytes:&image length:sizeof(image) atIndex:2];
                 });
                 if (useAmt) {
@@ -1293,7 +1316,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                         [encoder setBuffer:classical ? classical->output(p, index) : outputs[index] offset:0 atIndex:1];
                         [encoder setBuffer:amtSums[p % 2] offset:0 atIndex:2];
                         [encoder setBuffer:outputs[index] offset:0 atIndex:3];
-                        const EnsembleParams params{kCanvasWidth, kCanvasHeight, classical ? 1u : 0u, 1u, float(amtVariants)};
+                        const EnsembleParams params{L.width, L.height, classical ? 1u : 0u, 1u, float(amtVariants)};
                         [encoder setBytes:&params length:sizeof(params) atIndex:4];
                     });
                 } else if (classical) {
@@ -1302,7 +1325,7 @@ Result runLearned(MLModel* model, const std::string& input, const std::string& o
                         [encoder setBuffer:outputs[index] offset:0 atIndex:0];
                         [encoder setBuffer:classical->output(p, index) offset:0 atIndex:1];
                         [encoder setBuffer:outputs[index] offset:0 atIndex:2];
-                        const ImageParams image{kCanvasWidth, kCanvasHeight};
+                        const ImageParams image{L.width, L.height};
                         [encoder setBytes:&image length:sizeof(image) atIndex:3];
                     });
                 }
@@ -1460,11 +1483,14 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         if (!opt.reference_path.empty()) {
             scorer.start(ffmpeg, ffprobe, opt.reference_path, width, height, uint64_t(opt.inserts) + 1, cancellation);
         }
+        // The learned methods use the smallest layout that holds the video; larger videos use classical.
         const bool blended = opt.method == Method::Hybrid || opt.method == Method::Ensemble;
-        if ((opt.method == Method::Learned || blended) && width <= kCanvasWidth && height <= kCanvasHeight) {
-            if (MLModel* model = loadLearnedModel(opt.model_path)) {
-                MLModel* amt = opt.method == Method::Ensemble ? loadAmtModel(opt.amt_model_path) : nil;
-                return runLearned(model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
+        const Layout* layout = chooseLayout(width, height);
+        if ((opt.method == Method::Learned || blended) && layout) {
+            const std::string directory = opt.model_dir.empty() ? std::string(FB_MODELS_DIR) : opt.model_dir;
+            if (MLModel* model = loadLearnedModel(*layout, opt.model_path, directory)) {
+                MLModel* amt = opt.method == Method::Ensemble ? loadAmtModel(*layout, opt.amt_model_path, directory) : nil;
+                return runLearned(*layout, model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
                                   mp4Output, ffmpeg, opt, progress, cancellation, scorer, blended, amt);
             }
         }

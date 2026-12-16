@@ -26,7 +26,7 @@ The ensemble is the best measured result that does not need the original frames 
 
 ## Mac app
 
-Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. Choose a source video, choose a method (Ensemble, Hybrid, Learned or Classical), and choose where to save the result. The AMT-S model is bundled, so the Ensemble works out of the box. The optional reference video makes the app report PSNR against the original frames once the export finishes. The RIFE model is bundled in the app, so the learned and hybrid methods work without any extra setup. Videos larger than 2560×1440 use the classical method.
+Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. Choose a source video, choose a method (Ensemble, Hybrid, Learned or Classical), and choose where to save the result. The AMT-S model is bundled, so the Ensemble works out of the box. The optional reference video makes the app report PSNR against the original frames once the export finishes. The RIFE model is bundled in the app, so the learned and hybrid methods work without any extra setup. Videos larger than 4K (3840×2160) use the classical method.
 
 ## Command line
 
@@ -43,7 +43,7 @@ The optional number after the files is the number of frames inserted between eac
 
 ## Limits
 
-- The learned and hybrid methods need inputs no larger than 2560×1440. Larger inputs use the classical method.
+- The learned, hybrid and ensemble methods support 720p, 1080p, 1440p and 4K frames. Each video uses the smallest size that holds it. Larger inputs use the classical method. The numbers in the table above are at 1440p; see sdk/README.md for the other sizes.
 - Frame dimensions must be even, because the H.264 encoder requires it.
 - Measurements come from one test video. Fast motion, thin occluders and repetitive textures still produce artifacts.
 

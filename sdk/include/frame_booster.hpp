@@ -8,8 +8,8 @@
 namespace framebooster {
 
 // Learned: RIFE v4 (MIT) flows with Core ML, acceleration-corrected synthesis
-// and harmonic occlusion fill. Requires a model at build time and an input no
-// larger than 2560x1440. Classical: the Metal dense-flow pipeline.
+// and harmonic occlusion fill. Supports inputs up to 3840x2160 (the sizes in
+// Layout, frame_booster.mm); larger inputs use Classical. Classical: the Metal dense-flow pipeline.
 // Ensemble: the learned and classical results plus AMT-S with flip and swap test-time variants, averaged
 // per pixel. AMT-S is CC BY-NC 4.0 and its weights are not distributed with this project (see NOTICE.md).
 // Falls back to Hybrid when no AMT model is configured.
@@ -17,10 +17,13 @@ enum class Method { Learned, Classical, Hybrid, Ensemble };  // Hybrid averages 
 
 struct Options {
     Method method = Method::Ensemble;  // best measured method without the ground truth
-    // Path to the Core ML model (.mlmodelc or .mlpackage). Empty uses the build-time default.
+    // Directory holding the Core ML models, named by layout (RIFE_<w>x<h>_s16 and AMT_S_<h>x<w>, as .mlmodelc
+    // or .mlpackage). Empty uses the build-time default in sdk/models.
+    std::string model_dir;
+    // Optional explicit RIFE model file for any layout (its input shape must match the layout). Empty uses model_dir.
     std::string model_path;
-    // Path to the AMT-S Core ML model used by Method::Ensemble. Empty uses the FB_AMT_MODEL
-    // environment variable; when neither is set, Ensemble runs as Hybrid.
+    // Optional explicit AMT-S model file for Method::Ensemble. Empty uses FB_AMT_MODEL, then model_dir.
+    // When no AMT model loads, Ensemble runs as Hybrid.
     std::string amt_model_path;
     // Number of evenly spaced frames to insert between each source pair.
     unsigned inserts = 1;

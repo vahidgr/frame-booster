@@ -45,15 +45,10 @@
     NSString *input = [inputPath copy];
     NSString *output = [outputPath copy];
     const std::string reference = referencePath.length > 0 ? std::string(referencePath.UTF8String) : std::string();
-    // The model ships in the app bundle. Xcode compiles .mlpackage into .mlmodelc; either form is accepted.
-    NSString *modelPath = [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1536_s16" ofType:@"mlmodelc"]
-        ?: [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1536_s16" ofType:@"mlpackage"];
-    const std::string model = modelPath ? std::string(modelPath.UTF8String) : std::string();
-    // AMT-S ships in the app bundle (CC BY-NC-SA weights; see third_party/AMT). If it is missing, the
-    // ensemble falls back to the hybrid.
-    NSString *amtPath = [[NSBundle mainBundle] pathForResource:@"AMT_S_1472x2560" ofType:@"mlmodelc"]
-        ?: [[NSBundle mainBundle] pathForResource:@"AMT_S_1472x2560" ofType:@"mlpackage"];
-    const std::string amtModel = amtPath ? std::string(amtPath.UTF8String) : std::string();
+    // All models ship in the app bundle, named by layout (RIFE_<w>x<h>_s16, AMT_S_<h>x<w>). The SDK picks the
+    // layout for each video. AMT-S (CC BY-NC-SA weights; see third_party/AMT) is optional: without it the
+    // ensemble runs as the hybrid.
+    const std::string modelDirectory = std::string([[NSBundle mainBundle] resourcePath].UTF8String);
     FBProgressHandler progressHandler = [progress copy];
     FBScoredCompletionHandler completionHandler = [completion copy];
     const auto cancellationToken = _cancellationToken;
@@ -73,8 +68,7 @@
                 case 2: options.method = framebooster::Method::Hybrid; break;
                 default: options.method = framebooster::Method::Ensemble; break;
             }
-            options.model_path = model;
-            options.amt_model_path = amtModel;
+            options.model_dir = modelDirectory;
             const auto result = framebooster::interpolate_video(input.UTF8String, output.UTF8String, options, callback, cancellationToken.get());
             NSMutableDictionary<NSString *, NSNumber *> *info = [NSMutableDictionary dictionary];
             info[@"learned"] = @(result.learned);

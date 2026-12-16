@@ -241,7 +241,7 @@ struct ContentView: View {
     private var methodDescription: String {
         switch method {
         case 1: return "Faster and lighter on memory, with lower quality."
-        case 0: return "Learned model only. Videos larger than 2560×1440 use the classical method."
+        case 0: return "Learned model only. Videos larger than 4K use the classical method."
         case 3: return "Averages three layers: learned, classical and AMT-S with flip and swap variants. Best measured quality (28.2 dB). Non-commercial use only (AMT-S, CC BY-NC-SA)."
         default: return "Averages the learned and classical results. Uses about 0.4 GB more memory than the learned method."
         }

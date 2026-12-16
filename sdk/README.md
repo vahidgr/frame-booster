@@ -32,7 +32,7 @@ The optional number is the count of frames inserted between each source pair (1�
 
 `--reference REF` scores the output against a ground-truth video. Output frame i is compared with reference frame i, using 8-bit RGB PSNR as in `tools/eval_rgb.py`. The CLI prints the mean and minimum over the interpolated frames (`Options::reference_path` and `Result::psnr_*` in the C++ API). The comparison uses the decoded frames before they are encoded, so it measures interpolation only and reads higher than `eval_rgb.py` on the encoded file. The reference must match the output size and have at least as many frames, otherwise PSNR is skipped.
 
-The learned pipeline needs an input no larger than 2560×1440. Smaller inputs are padded to that canvas and cropped back. Larger inputs run the classical pipeline. Output dimensions must be even, because the H.264 encoder requires it.
+The learned pipeline supports frames up to 3840×2160 (see Resolution). Smaller inputs are padded to the smallest supported size that holds them and cropped back. Larger inputs run the classical pipeline. Output dimensions must be even, because the H.264 encoder requires it.
 
 GPU work is serialized, and concurrent calls through the SDK are serialized too. The progress callback receives the number of input frames processed and an estimated total. Pass a `CancellationToken` to `interpolate_video` and call `cancel()` from another thread to stop the operation. A canceled operation sets `Result.cancelled` and discards its temporary output.
 
@@ -73,9 +73,26 @@ If the AMT model cannot be loaded, the ensemble runs as the hybrid and the resul
 
 ## Resolution
 
-The learned, hybrid and ensemble methods run on a fixed 2560×1440 canvas. Smaller videos are padded to it (edge pixels repeated) and cropped back on output. Videos larger than 2560×1440 use the classical method, which works at any size.
+The learned, hybrid and ensemble methods support four frame sizes. A video uses the smallest one that holds it; each size has its own RIFE and AMT models, and the frames are padded to that size (edge pixels repeated) and cropped back on output:
 
-Making the learned and ensemble methods work at any size needs Core ML models with flexible input shapes. A flexible AMT-S export was attempted with `torch.export` dynamic dimensions (multiples of 64). The export succeeds, but the converter keeps the example shape in the converted model, so it only accepts the size it was traced with. Options: tiling the frame into canvas-sized tiles with overlap (no model changes, but a seam blend is needed), or one converted model per common size (about 50 MB each for AMT). Tiling is the planned route.
+| Size | Models | Ensemble, 49 pairs | Peak memory |
+|---|---|---|---|
+| 1280×720 (720p) | RIFE 8,4,2; AMT flow scale 0.5 | 28.51 dB, 4.3 s | 0.4 GB |
+| 1920×1080 (1080p) | RIFE 16,8,4; AMT flow scale 0.25 | 28.48 dB, 5.4 s | 0.8 GB |
+| 2560×1440 (1440p) | RIFE 16,8,4; AMT flow scale 0.25 | 28.47 dB, 9.3 s | 1.4 GB |
+| 3840×2160 (4K) | RIFE 32,16,8; AMT flow scale 0.125 | 28.41 dB, 16.8 s | 2.8 GB |
+
+Larger videos use the classical method, which works at any size and scores about 0.7 dB lower.
+
+Each size's scales were chosen by measurement on its own test clip. The clips are the same source video scaled to 720p, 1080p and 4K (4K by upscaling), so the 720p, 1080p and 4K numbers are not measurements on native footage, and the per-size scales come from one video. At 4K the default scales gave a worse ensemble than the hybrid; the fix was to match the flow grid and AMT's scale to the frame size. Measured on the 4K clip: RIFE 32,16,8 raises learned from 27.36 to 27.60 dB, and AMT at 0.125 raises the ensemble from 27.79 to 28.33 dB (with RIFE 16,8,4), and both together give 28.41 dB.
+
+The models were verified against PyTorch on a real frame pair: RIFE matches at 36.8 to 40.4 dB, and AMT at 49.6 to 53.0 dB, depending on size.
+
+**Why not tiling.** Tiling was measured on the 1440p clip with four overlapping 1408×800 tiles through the learned path, blended with a linear feather over the overlaps. The stitched result scored 27.65 dB against 27.84 dB for the full frame. The seam bands lost 0.5 dB and the interiors 0.2 dB, because each tile lacks the context beyond its edge. Each tile also costs a full canvas, so tiling a 4K frame costs four to six times the 1440p time. Per-size models avoid both costs, so tiling is kept as a fallback for sizes larger than 4K, which are not implemented.
+
+**AMT correlation rewrite (not done).** The probe to measure how much of AMT's time the correlation lookup costs was blocked by the automatic permission check, so the estimate is unmeasured. The GPU operations for reshapes, transposes, concatenations and slices make up about 29% of AMT's estimated cost, and the lookup is part of that. The expected gain is 10–20% of AMT's time, or about 4–7% of the ensemble.
+
+**Export size.** The AMT export had been baking a full-resolution sampling grid into each model, making them 31–106 MB. The warp now mixes two small ramps with the flow in the graph (the same trick RIFE's export uses), and each AMT model is about 6.5 MB. The outputs match the previous models.
 
 ## Hybrid
 
@@ -110,7 +127,7 @@ Other learned models were measured as well. IFRNet (MIT) scored 25.0 dB at scale
 
 ## Model
 
-`models/RIFE_2560x1536_s16.mlpackage` is the RIFE v4 IFNet with block scales 16, 8, 4, exported by `tools/export_rife_coreml.py OUT H W 16,8,4` with a padded height of 1536. The weights are from the TensorForger/RIFE-safetensors re-host (MIT). Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_RIFE_MODEL_PATH` to override it.
+The models in `models/` are named by size: `RIFE_<width>x<model height>_s<scale>` and `AMT_S_<height>x<width>[_s<scale>]`, with the block scales and flow scale in the name when they are not the default. Each RIFE model is the RIFE v4 IFNet, exported by `tools/export_rife_coreml.py OUT H W SCALES` at the padded height for its size. The weights are from the TensorForger/RIFE-safetensors re-host (MIT). Its licence is in `models/RIFE-LICENSE.txt` (MIT, Megvii Inc.). The CMake build points the SDK at this file. Set `FB_MODELS_DIR` to use another directory, or pass `--model` and `--amt` for one file.
 
 ## C++ API
 

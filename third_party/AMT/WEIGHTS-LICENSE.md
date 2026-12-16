@@ -21,7 +21,7 @@ file loads into the AMT-S network in `networks/AMT-S.py` with every key matched 
 
 ## Converted models
 
-`AMT_S_1472x2560.mlpackage` in `sdk/models/` and `frame-booster-app/` is a Core ML conversion of these weights
+The `AMT_S_*.mlpackage` models in `sdk/models/` and `frame-booster-app/` are Core ML conversions of these weights, one per size
 (made with `sdk/tools/export_amt_coreml.py`, which patches the correlation layer so Core ML accepts it). It is a
 derivative of the weights and carries the same CC BY-NC-SA 4.0 terms.
 

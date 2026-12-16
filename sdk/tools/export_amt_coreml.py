@@ -45,6 +45,23 @@ net = build_from_cfg(OmegaConf.load(AMT + "/cfgs/AMT-S.yaml").network)
 net.load_state_dict(torch.load(os.environ.get("AMT_WEIGHTS", os.path.join(ROOT, "third_party", "AMT", "weights", "amt-s.pth")), map_location="cpu", weights_only=True)["state_dict"])  # amt-s.pth from the AMT authors' release
 net.eval()
 
+# The warp in AMT builds its sampling grid from constant ramps, which the converter folds into a full-size
+# constant (tens of MB at 1440p and above). This version mixes the 1-D ramps with the flow inside the graph,
+# so only the ramps are stored; the output is the same.
+import torch.nn.functional as _F
+def _warp_fixed(img, flow):
+    B, _, H, W = flow.shape
+    hz = torch.linspace(-1.0, 1.0, W).view(1, 1, 1, W)
+    vt = torch.linspace(-1.0, 1.0, H).view(1, 1, H, 1)
+    fx = flow[:, 0:1, :, :] / ((W - 1.0) / 2.0)
+    fy = flow[:, 1:2, :, :] / ((H - 1.0) / 2.0)
+    grid = torch.cat([hz + fx, vt + fy], 1).permute(0, 2, 3, 1).to(img)
+    return _F.grid_sample(input=img, grid=grid, mode="bilinear", padding_mode="border", align_corners=True)
+import utils.flow_utils as _flow_utils
+import networks.blocks.multi_flow as _multi_flow
+_flow_utils.warp = _warp_fixed
+_multi_flow.warp = _warp_fixed
+
 class MidFrame(nn.Module):
     def __init__(self, m):
         super().__init__()
