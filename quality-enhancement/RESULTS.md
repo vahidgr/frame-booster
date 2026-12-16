@@ -37,6 +37,45 @@ Caveat: the reference is an upscaled 720p source, so it has little high-frequenc
 against it. The gains above are therefore likely overstated. A native-720p control (an encode of the 720p
 reference, scored at 720p) is needed to check.
 
+## Correction and control (supersedes the 0.35 to 0.41 dB gains above)
+
+The gains in the previous section are not real improvements. They come from the upscaled reference being smooth.
+Native-720p control: an x265 CRF 30 encode of the 720p reference (41.3 dB, matching the 41.1 dB of the test file,
+655 kb/s; `data/ctl720/`), scored at 720p against its own reference, 48 frames:
+
+| step | PSNR dB | SSIM | sharpness |
+|---|---|---|---|
+| baseline | 41.299 | 0.97484 | 179.8 |
+| TV lambda 6 | 41.109 | 0.97379 | 172.1 |
+| temporal r=1 h=12 | 41.378 | 0.97539 | 177.0 |
+| temporal + TV lambda 6 | 41.019 | 0.97330 | 169.7 |
+
+On native content, TV and temporal+TV reduce quality. Temporal averaging alone gives +0.08 dB. None of the current
+classical steps is a validated improvement.
+
+## Order benchmark: enhancement and interpolation
+
+Protocol: the test file's frames at 12 fps (every other frame) are interpolated with the SDK's classical method
+(`--classical --lossless`, one inserted frame per gap). The interpolated frames are scored against the upscaled 720p
+reference at 24 fps (`sdk/tools/eval_rgb.py`, odd frames, 143 frames, 8-bit RGB). The reference is smooth, so
+smoothing steps are favoured here too. Read the differences as indicative.
+
+| variant | mean PSNR-RGB dB | min dB |
+|---|---|---|
+| interpolate only (raw input) | 32.81 | 13.19 |
+| enhance first (TV), then interpolate | 32.86 | 13.20 |
+| enhance first (temporal + TV), then interpolate | 32.86 | 13.21 |
+| interpolate first, then enhance (TV) | 32.12 | 13.28 |
+
+Enhancement before interpolation is neutral to slightly positive (+0.05 dB). Enhancement after interpolation lowers
+quality by about 0.7 dB. The SDK itself is unchanged.
+
+## Open items (updated)
+
+- The source of the visible squares is not confirmed.
+- The enhancement steps (TV, temporal + TV) give no validated gain on native content.
+- The upscale sweet spot needs an equal-bitrate comparison.
+
 ## Superseded: Commons-based reference (first pass)
 
 ## Test setup (first pass, superseded)
