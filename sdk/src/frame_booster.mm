@@ -348,11 +348,18 @@ bool isMp4Format(const std::string& format) {
     return format.find("mp4") != std::string::npos || format.find("mov") == 0;
 }
 
+// GPU time of all compute command buffers (seconds) and their count; reported with FB_PROFILE.
+double gGpuSeconds = 0;
+unsigned long gGpuBatches = 0;
+size_t gAllocatedBytes = 0;
+
 void finishComputeBatch(id<MTLCommandBuffer> commandBuffer, id<MTLComputeCommandEncoder> encoder,
                         const CancellationToken* cancellation) {
     [encoder endEncoding];
     [commandBuffer commit];
     [commandBuffer waitUntilCompleted];
+    gGpuSeconds += [commandBuffer GPUEndTime] - [commandBuffer GPUStartTime];
+    ++gGpuBatches;
     if ([commandBuffer status] != MTLCommandBufferStatusCompleted) {
         NSString* message = [[commandBuffer error] localizedDescription];
         throw std::runtime_error(message ? [message UTF8String] : "Metal command failed");
@@ -542,6 +549,7 @@ public:
         coarseBlocks_ = size_t(levels_[coarse_].blocksX) * levels_[coarse_].blocksY;
 
         auto make = [&](size_t length) {
+            gAllocatedBytes += length;  // profiling: total Metal buffer bytes made by the engine
             return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
         };
         frameA_ = make(bytes_);
@@ -1017,15 +1025,17 @@ void unpackModelOutputs(const Layout& L, MLMultiArray* flow, MLMultiArray* mask,
 // Output encoding arguments. Lossless mode writes FFV1 Matroska (exact frames, for measuring synthesis);
 // otherwise the encoder in opt is used, as MP4 or Matroska.
 std::string videoEncodeArgs(const Options& opt, bool mp4Output) {
+    const std::string paramsArg = opt.encoder_params.empty() ? std::string()
+                                                              : " -x264-params " + quote(opt.encoder_params);
     if (opt.lossless) {
         return "-map '1:s?' -c:a copy -c:s copy -c:v ffv1 -level 3 -pix_fmt rgb24 -f matroska ";
     }
     if (mp4Output) {
-        return "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset medium -crf " +
-               quote(opt.quality) + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
+        return "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset " + quote(opt.preset) + " -crf " +
+               quote(opt.quality) + paramsArg + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
     }
     return "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
-           " -preset medium -crf " + quote(opt.quality) + " -pix_fmt yuv420p -f matroska ";
+           " -preset " + quote(opt.preset) + " -crf " + quote(opt.quality) + paramsArg + " -pix_fmt yuv420p -f matroska ";
 }
 
 Result runLearned(const Layout& L, MLModel* model, const std::string& input, const std::string& output,
@@ -1389,7 +1399,7 @@ Result runLearned(const Layout& L, MLModel* model, const std::string& input, con
         if (!decoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video decoding failed");
         if (!encoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video encoding failed");
         checkCancellation(cancellation);
-        if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs (input planes %.2fs) model %.2fs unpack %.2fs synthesis %.2fs classical %.2fs write+blend %.2fs amt %.2fs (fill %.2fs predict %.2fs accumulate %.2fs)\n", gProfile[0], gProfile[6], gProfile[1], gProfile[2], gProfile[3], gProfile[4], gProfile[5], gProfile[7], gProfile[8], gProfile[9], gProfile[10]);
+    if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs (input planes %.2fs) model %.2fs unpack %.2fs synthesis %.2fs classical %.2fs write+blend %.2fs amt %.2fs (fill %.2fs predict %.2fs accumulate %.2fs)\n", gProfile[0], gProfile[6], gProfile[1], gProfile[2], gProfile[3], gProfile[4], gProfile[5], gProfile[7], gProfile[8], gProfile[9], gProfile[10]);
         std::error_code renameError;
         std::filesystem::rename(temporaryOutput, output, renameError);
         if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
@@ -1473,11 +1483,21 @@ Result interpolate_video_file(const std::string& input, const std::string& outpu
 
 Result interpolate_video(const std::string& input, const std::string& output, const Options& opt,
                          const ProgressCallback& progress, const CancellationToken* cancellation) {
-    if (!isPlaylist(input)) return interpolate_video_file(input, output, opt, progress, cancellation);
-    TemporaryFiles temporaries;
-    const std::string directory = std::filesystem::path(output).parent_path().string();
-    const std::string joined = joinPlaylist(input, directory.empty() ? "." : directory, temporaries, cancellation);
-    return interpolate_video_file(joined, output, opt, progress, cancellation);
+    gGpuSeconds = 0;
+    gGpuBatches = 0;
+    Result result;
+    if (!isPlaylist(input)) {
+        result = interpolate_video_file(input, output, opt, progress, cancellation);
+    } else {
+        TemporaryFiles temporaries;
+        const std::string directory = std::filesystem::path(output).parent_path().string();
+        const std::string joined = joinPlaylist(input, directory.empty() ? "." : directory, temporaries, cancellation);
+        result = interpolate_video_file(joined, output, opt, progress, cancellation);
+    }
+    if (std::getenv("FB_PROFILE")) {
+        std::fprintf(stderr, "gpu: %.2fs in %lu command buffers; engine buffers %.0f MB\n", gGpuSeconds, gGpuBatches, gAllocatedBytes / 1e6);
+    }
+    return result;
 }
 
 Result interpolate_video_file(const std::string& input, const std::string& output, const Options& opt,

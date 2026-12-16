@@ -14,6 +14,20 @@ int main(int argc,char** argv) {
         else if(*it=="--hybrid") { options.method=framebooster::Method::Hybrid; it=args.erase(it); }
         else if(*it=="--ensemble") { options.method=framebooster::Method::Ensemble; it=args.erase(it); }
         else if(*it=="--lossless") { options.lossless=true; it=args.erase(it); }
+        else if(*it=="--encoder-params") {
+            auto value=std::next(it);
+            if(value==args.end()) { std::cerr<<"frame-booster: --encoder-params needs a value\n"; return 2; }
+            options.encoder_params=*value;
+            it=args.erase(it, std::next(value));
+        }
+        else if(*it=="--encoder" || *it=="--preset" || *it=="--crf") {
+            auto value=std::next(it);
+            if(value==args.end()) { std::cerr<<"frame-booster: "<<*it<<" needs a value\n"; return 2; }
+            if(*it=="--encoder") options.encoder=*value;
+            else if(*it=="--preset") options.preset=*value;
+            else options.quality=*value;
+            it=args.erase(it, std::next(value));
+        }
         else if(*it=="--amt") {
             auto value=std::next(it);
             if(value==args.end()) { std::cerr<<"frame-booster: --amt needs a path\n"; return 2; }

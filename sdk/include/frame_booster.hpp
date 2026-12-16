@@ -33,6 +33,10 @@ struct Options {
     int search_radius = 8;
     std::string encoder = "libx264";
     std::string quality = "18";
+    // x264 speed/efficiency preset (ultrafast ... veryslow). Ignored by hardware encoders.
+    std::string preset = "medium";
+    // Extra x264 parameters, for example "rc-lookahead=20:threads=4" (lower peak memory, slower). Empty by default.
+    std::string encoder_params;
     // Write FFV1 (lossless) Matroska instead of the encoder output. Use it to measure the synthesis alone:
     // H.264 at CRF 18 adds about 1 dB of error on top of it (see sdk/README.md).
     bool lossless = false;
