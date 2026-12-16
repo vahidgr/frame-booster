@@ -13,6 +13,7 @@ int main(int argc,char** argv) {
         else if(*it=="--learned") { options.method=framebooster::Method::Learned; it=args.erase(it); }
         else if(*it=="--hybrid") { options.method=framebooster::Method::Hybrid; it=args.erase(it); }
         else if(*it=="--ensemble") { options.method=framebooster::Method::Ensemble; it=args.erase(it); }
+        else if(*it=="--lossless") { options.lossless=true; it=args.erase(it); }
         else if(*it=="--amt") {
             auto value=std::next(it);
             if(value==args.end()) { std::cerr<<"frame-booster: --amt needs a path\n"; return 2; }
@@ -33,7 +34,7 @@ int main(int argc,char** argv) {
         }
         else ++it;
     }
-    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--ensemble|--hybrid|--learned|--classical] [--model PATH] [--amt PATH] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
+    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--ensemble|--hybrid|--learned|--classical] [--lossless] [--model PATH] [--amt PATH] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
     try {
         if(args.size()==3) options.inserts=std::stoul(args[2]);
         auto r=framebooster::interpolate_video(args[0],args[1],options);

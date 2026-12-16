@@ -1021,6 +1021,20 @@ void unpackModelOutputs(const Layout& L, MLMultiArray* flow, MLMultiArray* mask,
 // Learned interpolation. Pairs are processed with a three-frame window: the
 // flow for pair q is computed when frame q+1 arrives, and pair q-1 is
 // synthesised then, because its acceleration needs the flows on both sides.
+// Output encoding arguments. Lossless mode writes FFV1 Matroska (exact frames, for measuring synthesis);
+// otherwise the encoder in opt is used, as MP4 or Matroska.
+std::string videoEncodeArgs(const Options& opt, bool mp4Output) {
+    if (opt.lossless) {
+        return "-map '1:s?' -c:a copy -c:s copy -c:v ffv1 -level 3 -pix_fmt rgb24 -f matroska ";
+    }
+    if (mp4Output) {
+        return "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset medium -crf " +
+               quote(opt.quality) + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
+    }
+    return "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
+           " -preset medium -crf " + quote(opt.quality) + " -pix_fmt yuv420p -f matroska ";
+}
+
 Result runLearned(const Layout& L, MLModel* model, const std::string& input, const std::string& output,
                   uint32_t width, uint32_t height, double fps, const std::string& outputRate,
                   uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
@@ -1043,13 +1057,7 @@ Result runLearned(const Layout& L, MLModel* model, const std::string& input, con
         std::string encodeCommand = quote(ffmpeg) + " -y -v error -f rawvideo -pixel_format rgba -video_size " +
             std::to_string(width) + "x" + std::to_string(height) + " -framerate " + outputRate +
             " -i - -i " + quote(input) + " -map 0:v:0 -map '1:a?' ";
-        if (mp4Output) {
-            encodeCommand += "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset medium -crf " +
-                quote(opt.quality) + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
-        } else {
-            encodeCommand += "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
-                " -preset medium -crf " + quote(opt.quality) + " -pix_fmt yuv420p -f matroska ";
-        }
+        encodeCommand += videoEncodeArgs(opt, mp4Output);
         encodeCommand += quote(temporaryOutput);
         decoder = ChildPipe::start(decodeCommand, "r");
         encoder = ChildPipe::start(encodeCommand, "w");
@@ -1516,13 +1524,7 @@ Result interpolate_video(const std::string& input, const std::string& output, co
         std::string encodeCommand = quote(ffmpeg) + " -y -v error -f rawvideo -pixel_format rgba -video_size " +
             std::to_string(width) + "x" + std::to_string(height) + " -framerate " +
             outputRate + " -i - -i " + quote(input) + " -map 0:v:0 -map '1:a?' ";
-        if (mp4Output) {
-            encodeCommand += "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset medium -crf " +
-                quote(opt.quality) + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
-        } else {
-            encodeCommand += "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
-                " -preset medium -crf " + quote(opt.quality) + " -pix_fmt yuv420p -f matroska ";
-        }
+        encodeCommand += videoEncodeArgs(opt, mp4Output);
         encodeCommand += quote(temporaryOutput);
         decoder = ChildPipe::start(decodeCommand, "r");
         encoder = ChildPipe::start(encodeCommand, "w");

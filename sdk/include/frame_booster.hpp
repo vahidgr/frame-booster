@@ -33,6 +33,9 @@ struct Options {
     int search_radius = 12;
     std::string encoder = "libx264";
     std::string quality = "18";
+    // Write FFV1 (lossless) Matroska instead of the encoder output. Use it to measure the synthesis alone:
+    // H.264 at CRF 18 adds about 1 dB of error on top of it (see sdk/README.md).
+    bool lossless = false;
     // Optional ground-truth video. When set, each output frame is compared with
     // the reference frame of the same index and PSNR is reported in Result.
     // Empty disables the comparison.

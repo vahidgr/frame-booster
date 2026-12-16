@@ -3,7 +3,8 @@
 
 The set is fixed so experiments stay comparable: three 720p Mixkit clips, one 1080p, one 1440p (derived
 from 4K) and one 4K clip. Input = even frames, score = RGB PSNR of the odd frames against the original.
-Environment variables are passed through to the SDK, so an experiment is just an env setting.
+Output is lossless (FFV1), so the score measures the synthesis; the H.264 encoder adds error that is not
+part of the method. Environment variables are passed through to the SDK, so an experiment is just an env setting.
 Usage: PYTHON=<python with numpy> python3 benchmarks/classical_eval.py [--method classical] [--json out.json]
 """
 import json, os, re, subprocess, sys
@@ -47,7 +48,8 @@ def main():
     for size, clip, src in clips():
         half = half_of(src, clip)
         out = os.path.join(WORK, clip + "_" + method + "_out.mkv")
-        cli = subprocess.run([CLI, "--" + method, half, out, "1"], capture_output=True, text=True)
+        # --lossless: score the synthesis itself, not the H.264 encoder (CRF 18 costs about 1-4 dB here).
+        cli = subprocess.run([CLI, "--" + method, "--lossless", half, out, "1"], capture_output=True, text=True)
         if cli.returncode != 0:
             results.append(dict(size=size, clip=clip, error=cli.stderr[-200:]))
             continue
