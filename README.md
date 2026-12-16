@@ -4,18 +4,19 @@ Frame Booster is a macOS app and C++ SDK that doubles (or multiplies) the frame 
 
 ## Methods
 
-Three methods are available. The default is **hybrid**.
+Four methods are available. The default is the **ensemble**, which needs the AMT-S model (see below). Without that model it runs as the hybrid.
 
 | Method | What it does | PSNR, 49 inserted frames¹ | Time for 49 pairs² |
 |---|---|---|---|
-| Hybrid (default) | Averages the learned and classical results for each inserted frame | **27.81 dB** | about 10 s |
+| Ensemble (default) | Averages three layers per pixel: learned (RIFE), classical, and AMT-S with flip and swap variants | **28.18 dB** | about 65 s (not yet optimised) |
+| Hybrid | Averages the learned and classical results for each inserted frame | 27.81 dB | about 10 s |
 | Learned | RIFE v4 optical flow on Core ML, with an acceleration correction and harmonic occlusion fill | 27.09 dB | about 9 s |
 | Classical | Metal-only dense optical flow (binomial pyramid, Lucas-Kanade, inverse-variance fusion) | 27.27 dB | about 4 s |
 
 ¹ Measured on the first 4 seconds of a 2560×1440 test video: every other frame is kept, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR, odd frames only). Higher is better.
 ² On the same 1440p clip on an Apple Silicon Mac.
 
-The hybrid method is the best measured result that does not need the original frames at run time. It runs the classical pipeline alongside the learned one, in memory, and averages each inserted frame. Memory use stays flat in the length of the video, at about 1.7 GB, and nothing is written to disk beyond the output.
+The ensemble is the best measured result that does not need the original frames at run time. It adds AMT-S, a second learned model, to the learned and classical layers. AMT-S is licensed CC BY-NC 4.0 (non-commercial). Its weights are not distributed with this project, so you need to convert them yourself with `sdk/tools/export_amt_coreml.py` and point the app or CLI at the result (`--amt PATH`, or the `FB_AMT_MODEL` environment variable). Memory use stays flat in the length of the video, at about 1.4 GB for the ensemble and 1.7 GB for the hybrid, and nothing is written to disk beyond the output.
 
 ## Requirements
 
@@ -25,7 +26,7 @@ The hybrid method is the best measured result that does not need the original fr
 
 ## Mac app
 
-Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. Choose a source video, choose a method (Hybrid, Learned or Classical), and choose where to save the result. The optional reference video makes the app report PSNR against the original frames once the export finishes. The RIFE model is bundled in the app, so the learned and hybrid methods work without any extra setup. Videos larger than 2560×1440 use the classical method.
+Open `frame-booster-app.xcodeproj` in Xcode and run the `frame-booster-app` target. Choose a source video, choose a method (Ensemble, Hybrid, Learned or Classical), and choose where to save the result. The AMT-S model is not bundled, so the Ensemble runs as the hybrid unless you add a converted `AMT_S_1472x2560` model to the app bundle yourself. The optional reference video makes the app report PSNR against the original frames once the export finishes. The RIFE model is bundled in the app, so the learned and hybrid methods work without any extra setup. Videos larger than 2560×1440 use the classical method.
 
 ## Command line
 

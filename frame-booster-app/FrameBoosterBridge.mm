@@ -29,7 +29,7 @@
     [self processInputPath:inputPath
                 outputPath:outputPath
              referencePath:nil
-                    method:2
+                    method:3
                   progress:progress
                 completion:^(BOOL cancelled, NSString *errorMessage, NSDictionary<NSString *, NSNumber *> *info) {
                     completionHandler(cancelled, errorMessage);
@@ -49,6 +49,11 @@
     NSString *modelPath = [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlmodelc"]
         ?: [[NSBundle mainBundle] pathForResource:@"RIFE_2560x1440" ofType:@"mlpackage"];
     const std::string model = modelPath ? std::string(modelPath.UTF8String) : std::string();
+    // The AMT-S model is not distributed with the app (non-commercial weights). It is used only when the
+    // bundle contains it; otherwise the ensemble falls back to the hybrid.
+    NSString *amtPath = [[NSBundle mainBundle] pathForResource:@"AMT_S_1472x2560" ofType:@"mlmodelc"]
+        ?: [[NSBundle mainBundle] pathForResource:@"AMT_S_1472x2560" ofType:@"mlpackage"];
+    const std::string amtModel = amtPath ? std::string(amtPath.UTF8String) : std::string();
     FBProgressHandler progressHandler = [progress copy];
     FBScoredCompletionHandler completionHandler = [completion copy];
     const auto cancellationToken = _cancellationToken;
@@ -65,12 +70,15 @@
             switch (method) {
                 case 0: options.method = framebooster::Method::Learned; break;
                 case 1: options.method = framebooster::Method::Classical; break;
-                default: options.method = framebooster::Method::Hybrid; break;
+                case 2: options.method = framebooster::Method::Hybrid; break;
+                default: options.method = framebooster::Method::Ensemble; break;
             }
             options.model_path = model;
+            options.amt_model_path = amtModel;
             const auto result = framebooster::interpolate_video(input.UTF8String, output.UTF8String, options, callback, cancellationToken.get());
             NSMutableDictionary<NSString *, NSNumber *> *info = [NSMutableDictionary dictionary];
             info[@"learned"] = @(result.learned);
+            info[@"amt"] = @(result.amt);
             if (result.has_psnr) {
                 info[@"meanInterpolated"] = @(result.psnr_mean_interpolated);
                 info[@"minInterpolated"] = @(result.psnr_min_interpolated);

@@ -12,6 +12,13 @@ int main(int argc,char** argv) {
         if(*it=="--classical") { options.method=framebooster::Method::Classical; it=args.erase(it); }
         else if(*it=="--learned") { options.method=framebooster::Method::Learned; it=args.erase(it); }
         else if(*it=="--hybrid") { options.method=framebooster::Method::Hybrid; it=args.erase(it); }
+        else if(*it=="--ensemble") { options.method=framebooster::Method::Ensemble; it=args.erase(it); }
+        else if(*it=="--amt") {
+            auto value=std::next(it);
+            if(value==args.end()) { std::cerr<<"frame-booster: --amt needs a path\n"; return 2; }
+            options.amt_model_path=*value;
+            it=args.erase(it, std::next(value));
+        }
         else if(*it=="--model") {
             auto value=std::next(it);
             if(value==args.end()) { std::cerr<<"frame-booster: --model needs a path\n"; return 2; }
@@ -26,11 +33,11 @@ int main(int argc,char** argv) {
         }
         else ++it;
     }
-    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--hybrid|--learned|--classical] [--model PATH] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
+    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--ensemble|--hybrid|--learned|--classical] [--model PATH] [--amt PATH] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
     try {
         if(args.size()==3) options.inserts=std::stoul(args[2]);
         auto r=framebooster::interpolate_video(args[0],args[1],options);
-        std::cout<<r.width<<"x"<<r.height<<", "<<r.input_fps<<" -> "<<r.output_fps<<" fps; "<<r.input_frames<<" -> "<<r.output_frames<<" frames ("<<(options.method==framebooster::Method::Hybrid?"hybrid":(r.learned?"learned":"classical"))<<")\n";
+        std::cout<<r.width<<"x"<<r.height<<", "<<r.input_fps<<" -> "<<r.output_fps<<" fps; "<<r.input_frames<<" -> "<<r.output_frames<<" frames ("<<(options.method==framebooster::Method::Ensemble?(r.amt?"ensemble":"hybrid"):options.method==framebooster::Method::Hybrid?"hybrid":(r.learned?"learned":"classical"))<<")\n";
         if(r.has_psnr) {
             std::cout<<std::fixed<<std::setprecision(2)
                      <<"PSNR (interpolated frames vs reference): "<<r.psnr_mean_interpolated<<" dB, min "<<r.psnr_min_interpolated

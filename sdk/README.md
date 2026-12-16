@@ -51,6 +51,16 @@ Used with `--classical`, and as the fallback. It builds a binomial [1 5 10 10 5 
 
 The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the binomial filter alone 25.41 dB, two-step composition 25.76 dB, the 32-pixel stop 26.63 dB with composition, inverse-variance fusion 27.04 dB, one Lucas-Kanade iteration 27.27 dB. Fusion constants and iteration counts beyond these are flat. The `FB_COMPOSE`, `FB_MINSIDE`, `FB_LKITERS`, `FB_PHOTO`, `FB_FUSION` and `FB_S0` variables override them for experiments.
 
+## Ensemble
+
+`--ensemble` (the default) averages three layers per pixel: the learned RIFE pipeline, the classical pipeline, and AMT-S (Li et al., CVPR 2023, CC BY-NC 4.0). AMT-S runs four times per pair: on the frames as they are, swapped, flipped horizontally, and swapped and flipped. Each result is mapped back to the original orientation and summed. The sum and the other layers are averaged in one Metal kernel, `ensemble_rgba`, with a single rounding at the end.
+
+AMT-S is converted to Core ML with `sdk/tools/export_amt_coreml.py`. The conversion needs your own clone of the AMT repository and the authors' `amt-s.pth`, and it is verified against the PyTorch model: on a real 1440p pair the Core ML output matches PyTorch at 51 dB. The model takes 1472×2560 inputs (the 1440p canvas padded to a multiple of 64) and its flow estimation runs at a quarter of that resolution. Pass the converted model with `--amt PATH` or `FB_AMT_MODEL`.
+
+Measured on the 49-pair benchmark: 28.18 dB ensemble, against 27.81 dB hybrid and 27.27 dB classical. Each AMT variant on its own scores 27.75 dB (plain), and the four-variant average 27.96 dB, so the flip and swap variants add about 0.2 dB. Peak memory is about 1.4 GB. The ensemble takes about 65 s for 49 pairs, and most of that is the CPU side of the AMT step (input filling and summing the outputs), which is the first target for optimisation. The licence restricts the ensemble to non-commercial use.
+
+If no AMT model is configured, the ensemble runs as the hybrid and the result reports that AMT was not used.
+
 ## Hybrid
 
 `--hybrid` runs the learned pipeline and the classical pipeline on the same frames, in memory, and averages each inserted frame. The classical pass is a per-pair engine that the learned loop calls directly, so no intermediate file is written. The average needs no training and no per-video data, and it held within 0.05 dB across blend weights from 0.3 to 0.7. The classical pass runs on a worker thread while the model runs, and the blend runs on the GPU. It takes about 10 s for 49 pairs, with peak memory of about 1.7 GB that does not grow with the video length.

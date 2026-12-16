@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var inputURL: URL?
     @State private var referenceURL: URL?
-    @State private var method = 2  // 0 learned, 1 classical, 2 hybrid (default)
+    @State private var method = 3  // 0 learned, 1 classical, 2 hybrid, 3 ensemble (default)
     @State private var runner: FrameBoosterRunner?
     @State private var isProcessing = false
     @State private var isCancelling = false
@@ -62,6 +62,7 @@ struct ContentView: View {
             GroupBox("Method") {
                 VStack(alignment: .leading, spacing: 6) {
                     Picker("Method", selection: $method) {
+                        Text("Ensemble").tag(3)
                         Text("Hybrid").tag(2)
                         Text("Learned").tag(0)
                         Text("Classical").tag(1)
@@ -218,8 +219,11 @@ struct ContentView: View {
                     statusMessage = "Saved to \(outputURL.path)."
                     let usedLearned = info?["learned"]?.boolValue ?? false
                     var lines: [String] = []
+                    let usedAmt = info?["amt"]?.boolValue ?? false
                     if method != 1 && !usedLearned {
                         lines.append("The learned model is missing from this build, so the classical method was used.")
+                    } else if method == 3 && !usedAmt {
+                        lines.append("The AMT model is not installed, so the ensemble ran as the hybrid method.")
                     } else {
                         lines.append(methodName(method))
                     }
@@ -238,7 +242,8 @@ struct ContentView: View {
         switch method {
         case 1: return "Faster and lighter on memory, with lower quality."
         case 0: return "Learned model only. Videos larger than 2560×1440 use the classical method."
-        default: return "Averages the learned and classical results. Best measured quality. Uses about 0.4 GB more memory than the learned method."
+        case 3: return "Averages three layers: learned, classical and AMT-S with flip and swap variants. Best measured quality (28.2 dB). Needs the AMT model, which is not bundled."
+        default: return "Averages the learned and classical results. Uses about 0.4 GB more memory than the learned method."
         }
     }
 
@@ -246,6 +251,7 @@ struct ContentView: View {
         switch method {
         case 1: return "Method: classical."
         case 0: return "Method: learned (RIFE)."
+        case 3: return "Method: ensemble (learned, classical and AMT-S)."
         default: return "Method: hybrid (learned and classical averaged)."
         }
     }

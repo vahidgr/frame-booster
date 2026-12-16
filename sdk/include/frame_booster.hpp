@@ -10,12 +10,18 @@ namespace framebooster {
 // Learned: RIFE v4 (MIT) flows with Core ML, acceleration-corrected synthesis
 // and harmonic occlusion fill. Requires a model at build time and an input no
 // larger than 2560x1440. Classical: the Metal dense-flow pipeline.
-enum class Method { Learned, Classical, Hybrid };  // Hybrid averages the learned and classical results
+// Ensemble: the learned and classical results plus AMT-S with flip and swap test-time variants, averaged
+// per pixel. AMT-S is CC BY-NC 4.0 and its weights are not distributed with this project (see NOTICE.md).
+// Falls back to Hybrid when no AMT model is configured.
+enum class Method { Learned, Classical, Hybrid, Ensemble };  // Hybrid averages the learned and classical results
 
 struct Options {
-    Method method = Method::Hybrid;  // best measured method without the ground truth
+    Method method = Method::Ensemble;  // best measured method without the ground truth
     // Path to the Core ML model (.mlmodelc or .mlpackage). Empty uses the build-time default.
     std::string model_path;
+    // Path to the AMT-S Core ML model used by Method::Ensemble. Empty uses the FB_AMT_MODEL
+    // environment variable; when neither is set, Ensemble runs as Hybrid.
+    std::string amt_model_path;
     // Number of evenly spaced frames to insert between each source pair.
     unsigned inserts = 1;
     // Block search radius, in blocks, at the coarsest pyramid level. With the
@@ -39,6 +45,7 @@ struct Result {
     std::uint64_t output_frames = 0;
     bool cancelled = false;
     bool learned = false;  // true when the learned pipeline produced the output
+    bool amt = false;      // true when the AMT layer was part of the output (Method::Ensemble)
 
     // Set only when a reference was given and it matched the output (same size,
     // at least as many frames) and had at least one interpolated frame to score.
