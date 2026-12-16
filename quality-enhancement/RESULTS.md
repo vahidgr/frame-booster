@@ -145,3 +145,35 @@ The upscale option is therefore not settled yet.
 
 - `tools/qmetrics.py`: PSNR, SSIM, sharpness, blockiness, flicker. Streams the video; memory stays flat.
 - `research/proto.py`, `research/sweep1.py`, `research/sweep2.py`, `research/visual.py`: experiment scripts (numpy and OpenCV).
+
+## H.264 temporal fusion prototype (C++, `enhance/src/fuse.cpp`)
+
+Test: 12 s of the 720p reference (`data/ref720/ref720_t300.mkv`, 8-bit), encoded with x264 CRF 30 (836 kb/s,
+`data/ctl720/bad720_x264_crf30.mkv`), scored against the 720p reference. Input score: 41.19 dB, SSIM 0.9761.
+
+Sanity checks passed: pass-through reproduces the input (41.19 dB), and a very large process noise gives the input back
+(41.18 dB). The pipeline is correct.
+
+| variant | PSNR dB | SSIM | blockiness | sharpness |
+|---|---|---|---|---|
+| input (no fusion) | 41.19 | 0.9761 | 1.029 | 197.3 |
+| recursive, integer block motion, radius 8, qscale 0.01, Q 8 | 25.52 | 0.8404 | 1.356 | 199.9 |
+| recursive, zero motion | 21.81 | 0.8078 | 1.011 | 175.7 |
+| recursive, quarter-pel motion, qscale 0.05, Q 8 | 26.27 | 0.8601 | 1.362 | 180.0 |
+| window (t-1, t, t+1), Huber, sigma 3 | 40.84 | 0.9757 | 1.116 | 194.3 |
+| window, Huber, sigma 6 | 40.48 | 0.9750 | 1.144 | 193.6 |
+
+Findings:
+1. The recursive filter (THEORY section 3) fails on this input at every noise setting tried. The quantiser noise
+   term barely changes the result, so the warp error dominates R. Repeated resampling of the history also blurs and
+   loses sharpness (the chain effect). The recursive form is not usable as implemented.
+2. The window form does not beat the input. It adds block seams: blockiness rises from 1.03 to 1.12-1.14 as the
+   integer-and-quarter-pel 8x8 vectors disagree at block edges.
+3. The quarter-pixel search helps the recursive form (25.5 to 26.3 dB) but does not close the gap.
+4. Conclusion for the plan: temporal fusion with block motion is not yet a validated improvement. Two causes to test
+   next: block-edge seams (overlapped block motion compensation, or smaller blocks) and vector accuracy (the
+   decoder's own H.264 vectors, which the encoder chose for its own prediction). Port to HEVC waits until one
+   variant beats the input on the H.264 control.
+
+Caveats: the window mode keeps all frames in memory (prototype only). The motion search costs about 1 minute per
+288 frames of 720p, unoptimised.
