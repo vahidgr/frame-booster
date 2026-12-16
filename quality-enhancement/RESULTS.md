@@ -177,3 +177,39 @@ Findings:
 
 Caveats: the window mode keeps all frames in memory (prototype only). The motion search costs about 1 minute per
 288 frames of 720p, unoptimised.
+
+## Smooth motion field and decoder vectors (P-only H.264 control)
+
+Control: x264 CRF 30, `--bframes 0` (every vector points to the previous frame), 856 kb/s. Input 40.35 dB, SSIM 0.9713,
+blockiness 1.052, sharpness 194.6. Scored against the 720p reference.
+
+| variant | PSNR dB | SSIM | blockiness | sharpness |
+|---|---|---|---|---|
+| input | 40.35 | 0.9713 | 1.052 | 194.6 |
+| own motion, smooth field, sigma 3 | 39.98 | 0.9712 | 1.025 | 191.1 |
+| decoder vectors, sign +1, sigma 1.5 | 40.15 | 0.9713 | 1.038 | 191.9 |
+| decoder vectors, sign +1, sigma 3 | 39.83 | 0.9708 | 1.035 | 190.8 |
+| decoder vectors, sign +1, sigma 6 | 39.30 | 0.9696 | 1.032 | 189.6 |
+| decoder vectors, sign -1, sigma 3 | 39.24 | 0.9686 | 1.038 | 188.4 |
+
+Findings:
+1. The smooth motion field removes the block seams: blockiness drops below the input's value. PSNR still does not
+   reach the input's.
+2. The decoder's vectors are a little better than ours at small sigma, and the sign convention +1 is the correct one.
+   The decoder vectors still lose to the input at every sigma.
+3. Fusion weakens as it strengthens: PSNR falls monotonically with sigma, and sharpness falls with it. So averaging
+   costs more than the noise it removes.
+
+Error correlation (`research/error_corr.py`, P-only control, luma, no motion compensation): the compression error
+(decoded minus reference, 10-bit codes, std 10.4) has correlation 0.56 between consecutive frames, 0.44 at lag 2 and
+0.33 at lag 4.
+
+Ceiling from the theory (THEORY section 3, equicorrelated errors): averaging K = 3 frames with rho = 0.56 gives error
+variance sigma^2 (rho + (1 - rho)/K) = 0.70 sigma^2, which is at most about 1.5 dB even with perfect motion and no
+signal change. The uncompensated lag-1 correlation is an estimate; the motion-compensated value is probably higher, which
+would lower the ceiling further. Measured fusion results are below the input, so motion error is the larger term on
+top of this ceiling.
+
+Status: temporal averaging of MC neighbours is not a validated improvement on H.264 (both motion sources, all sigmas
+tried). The HEVC port is not started. Next candidates are spatial restoration inside the admissible set (THEORY section
+2, core A), tested against the input on the same control.

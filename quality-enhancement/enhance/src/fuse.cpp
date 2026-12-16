@@ -1,21 +1,17 @@
-// fe_fuse: QP-aware, motion-compensated recursive temporal fusion of luma (8-bit yuv420p input).
+// fe_fuse: non-recursive motion-compensated temporal fusion of 8-bit yuv420p video (luma fused, chroma copied).
 //
-// Model (THEORY.md section 3, alpha = 0 in this version):
-//   prediction  x^- = W x_hat_{t-1}          W: quarter-pixel block motion (own estimation, bilinear warp)
-//   prior var   P^- = P_{t-1}^W + Q
-//   noise var   R   = q(QP) + M_hat          q: quantiser noise from the frame QP, M_hat: warp error
-//   innovation  d   = y_t - x^-
-//   robust      z   = d / sqrt(P^- + R),  omega = min(1, c / |z|)  (zero when |z| > 4.685)
-//   gain        K   = omega P^- / (omega P^- + R)
-//   update      x_hat = x^- + K d,  P = (1 - K) P^-
+// For frame t, the estimate is a Huber-weighted average of the input frames t-1, t, t+1 warped to t:
+//   x_hat(p) = sum_n w_n(p) v_n(p) / sum_n w_n(p),   v_n(p) = frame_n(p + m_n(p)),
+//   w_n(p)   = min(1, c sigma / |frame_t(p) - v_n(p)|),   c = 1.345 (Huber).
+// Warps use a smooth motion field: the 8x8 block vectors are bilinearly interpolated at each pixel,
+// so the vector changes gradually across block edges (this removes the block seams of the first prototype).
 //
-// The motion is estimated here, not taken from the bitstream, so the same code serves HEVC.
-// The frame QP is read from the H.264 decoder (exported side data).
+// Motion source:
+//   own     : block matching in this tool (quarter-pixel, radius R)
+//   decoder : the H.264 decoder's vectors (needs a P-only stream, so each vector points to the previous frame)
 //
-// usage: fe_fuse INPUT OUTPUT.mkv [--q Q] [--qscale S] [--huber C] [--radius R] [--plain] [--off]
-//   --plain : omega = 1 (no robust weighting)
-//   --off   : output equals the input (baseline)
-// Output: FFV1 Matroska with the fused luma and the input chroma.
+// usage: fe_fuse INPUT OUTPUT.mkv [--mv own|decoder] [--sigma S] [--radius R] [--mvsign +1|-1] [--off]
+// Output: FFV1 Matroska. Frames are buffered in memory (prototype).
 
 #include <algorithm>
 #include <cmath>
@@ -28,36 +24,32 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/motion_vector.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/video_enc_params.h>
 }
 
 namespace {
 
-struct Params {
-    float Q = 4.0f;        // process noise variance per frame (8-bit units^2)
-    float qscale = 1.0f;   // quantiser noise scale: q(QP) = qscale * 2^((QP - 12) / 3)
-    float huber = 1.345f;  // Huber threshold on the standardised innovation
-    int radius = 8;        // integer block-matching search radius (pixels)
-    bool plain = false;
-    bool off = false;
-    bool predict = false;  // diagnostic: output the warped previous frame only
-    bool window = false;   // non-recursive motion-compensated window (t-1, t, t+1) from input frames
-    float sigma = 4.0f;    // window mode: noise standard deviation in grey levels (Huber scale)
-};
-
 constexpr int kBlock = 8;
 
-struct Stats {
-    long samples = 0;
-    long rejected = 0;
+struct Params {
+    float sigma = 3.0f;     // noise standard deviation in grey levels (Huber scale)
+    float huber = 1.345f;   // Huber constant
+    int radius = 8;         // integer block-matching search radius
+    bool decoder_mv = false;
+    float mvsign = -1.0f;   // decoder vectors: convention check (+1 or -1)
+    bool off = false;
 };
 
-float quant_noise(int qp, const Params &p) {
-    return p.qscale * std::pow(2.0f, (qp - 12) / 3.0f);
-}
+// Block-level vector field, one (x, y) per 8x8 block.
+struct Field {
+    int bw = 0, bh = 0;
+    std::vector<float> x, y;
+    void resize(int nbw, int nbh) { bw = nbw; bh = nbh; x.assign(size_t(nbw) * nbh, 0.0f); y.assign(x.size(), 0.0f); }
+};
 
-// Bilinear sample of a w x h float plane at (x, y), clamped to the frame.
+// Bilinear sample of a w x h plane at (x, y), clamped to the frame.
 inline float sample(const float *plane, int w, int h, float x, float y) {
     x = std::clamp(x, 0.0f, float(w - 1));
     y = std::clamp(y, 0.0f, float(h - 1));
@@ -69,31 +61,39 @@ inline float sample(const float *plane, int w, int h, float x, float y) {
     return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
 }
 
-// Quarter-pixel block motion: cur(x, y) ~ prev(x + vx, y + vy), one vector per 8x8 block.
-void block_motion(const std::vector<float> &prev, const std::vector<float> &cur, int w, int h, int radius,
-                  std::vector<float> &vx, std::vector<float> &vy) {
-    const int bw = (w + kBlock - 1) / kBlock, bh = (h + kBlock - 1) / kBlock;
-    vx.assign(size_t(bw) * bh, 0.0f);
-    vy.assign(size_t(bw) * bh, 0.0f);
-    for (int by = 0; by < bh; ++by) {
-        for (int bx = 0; bx < bw; ++bx) {
+// Smooth vector at pixel (x, y): bilinear interpolation of the block vectors at the block centres.
+inline void smooth_vector(const Field &f, int x, int y, float &vx, float &vy) {
+    const float u = std::clamp((x + 0.5f) / kBlock - 0.5f, 0.0f, float(f.bw - 1));
+    const float v = std::clamp((y + 0.5f) / kBlock - 0.5f, 0.0f, float(f.bh - 1));
+    const int i0 = int(u), j0 = int(v);
+    const int i1 = std::min(i0 + 1, f.bw - 1), j1 = std::min(j0 + 1, f.bh - 1);
+    const float fx = u - i0, fy = v - j0;
+    auto at = [&](const std::vector<float> &a, int i, int j) { return a[size_t(j) * f.bw + i]; };
+    vx = (at(f.x, i0, j0) * (1 - fx) + at(f.x, i1, j0) * fx) * (1 - fy) + (at(f.x, i0, j1) * (1 - fx) + at(f.x, i1, j1) * fx) * fy;
+    vy = (at(f.y, i0, j0) * (1 - fx) + at(f.y, i1, j0) * fx) * (1 - fy) + (at(f.y, i0, j1) * (1 - fx) + at(f.y, i1, j1) * fx) * fy;
+}
+
+// Quarter-pixel block matching: cur(p) ~ ref(p + v), one vector per block.
+Field block_match(const std::vector<float> &ref, const std::vector<float> &cur, int w, int h, int radius) {
+    Field f;
+    f.resize((w + kBlock - 1) / kBlock, (h + kBlock - 1) / kBlock);
+    for (int by = 0; by < f.bh; ++by)
+        for (int bx = 0; bx < f.bw; ++bx) {
             const int x0 = bx * kBlock, y0 = by * kBlock;
             const int x1 = std::min(x0 + kBlock, w), y1 = std::min(y0 + kBlock, h);
             auto cost = [&](float dx, float dy) {
                 float sad = 0.0f;
                 for (int y = y0; y < y1; ++y)
                     for (int x = x0; x < x1; ++x)
-                        sad += std::fabs(cur[size_t(y) * w + x] - sample(prev.data(), w, h, x + dx, y + dy));
+                        sad += std::fabs(cur[size_t(y) * w + x] - sample(ref.data(), w, h, x + dx, y + dy));
                 return sad;
             };
-            // Integer full search. Ties go to the zero vector, so flat areas do not drift.
             float best = cost(0.0f, 0.0f), bx_ = 0.0f, by_ = 0.0f;
             for (int dy = -radius; dy <= radius; ++dy)
                 for (int dx = -radius; dx <= radius; ++dx) {
                     const float c = cost(float(dx), float(dy));
                     if (c < best) { best = c; bx_ = float(dx); by_ = float(dy); }
                 }
-            // Quarter-pixel refinement around the integer winner.
             const float ix = bx_, iy = by_;
             for (int qy = -3; qy <= 3; ++qy)
                 for (int qx = -3; qx <= 3; ++qx) {
@@ -101,142 +101,91 @@ void block_motion(const std::vector<float> &prev, const std::vector<float> &cur,
                     const float c = cost(cx, cy);
                     if (c < best) { best = c; bx_ = cx; by_ = cy; }
                 }
-            vx[size_t(by) * bw + bx] = bx_;
-            vy[size_t(by) * bw + bx] = by_;
+            f.x[size_t(by) * f.bw + bx] = bx_;
+            f.y[size_t(by) * f.bw + bx] = by_;
         }
-    }
+    return f;
 }
 
-// Non-recursive motion-compensated window fusion (THEORY.md section 3, equation for weighted averages).
-// cur is estimated from itself and its motion-compensated neighbours in the INPUT, so no sample is resampled twice.
-// Each neighbour contributes with a Huber weight on its innovation: min(1, c sigma / |d|).
-void window_fuse(const std::vector<float> &prev, const std::vector<float> &cur, const std::vector<float> &next,
-                 bool has_prev, bool has_next, int w, int h, const Params &p, std::vector<float> &out) {
+// Fuse frame t from its neighbours. fields[0]: vectors that map cur -> prev, fields[1]: cur -> next.
+void window_fuse(const std::vector<float> &cur, const std::vector<float> &prev, const std::vector<float> &next,
+                 const Field *fields[2], bool has_prev, bool has_next, int w, int h, const Params &p,
+                 std::vector<float> &out) {
     const size_t n = size_t(w) * h;
-    out = cur;
     std::vector<float> num(cur), den(n, 1.0f);
     const float c = p.huber * p.sigma;
-    const int planes[2] = {has_prev ? 0 : -1, has_next ? 1 : -1};
     for (int k = 0; k < 2; ++k) {
-        if (planes[k] < 0) continue;
-        const std::vector<float> &nb = (planes[k] == 0) ? prev : next;
-        std::vector<float> vx, vy;
-        block_motion(nb, cur, w, h, p.radius, vx, vy);
-        const int bw = (w + kBlock - 1) / kBlock;
+        if (k == 0 && !has_prev) continue;
+        if (k == 1 && !has_next) continue;
+        const std::vector<float> &nb = (k == 0) ? prev : next;
+        const Field &f = *fields[k];
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
                 const size_t i = size_t(y) * w + x;
-                const int b = (y / kBlock) * bw + (x / kBlock);
-                const float v = sample(nb.data(), w, h, x + vx[b], y + vy[b]);
+                float vx, vy;
+                smooth_vector(f, x, y, vx, vy);
+                const float v = sample(nb.data(), w, h, x + vx, y + vy);
                 const float d = std::fabs(cur[i] - v);
                 const float wt = (d <= c) ? 1.0f : c / d;
                 num[i] += wt * v;
                 den[i] += wt;
             }
     }
+    out.resize(n);
     for (size_t i = 0; i < n; ++i) out[i] = num[i] / den[i];
 }
 
-class Fuser {
-public:
-    Fuser(int w, int h, const Params &p) : w_(w), h_(h), p_(p) {}
-
-    // luma: input 8-bit Y plane (w*h). qp: frame QP. out: fused 8-bit Y.
-    void step(const std::vector<uint8_t> &luma8, int qp, std::vector<uint8_t> &out, Stats &st) {
-        const size_t n = size_t(w_) * h_;
-        std::vector<float> cur(n);
-        for (size_t i = 0; i < n; ++i) cur[i] = float(luma8[i]);
-        const float q = quant_noise(qp, p_);
-
-        if (!primed_) {
-            xhat_ = cur;
-            P_.assign(n, q);
-            prev_in_ = cur;
-            primed_ = true;
-            emit(out);
-            return;
-        }
-
-        block_motion(prev_in_, cur, w_, h_, p_.radius, vx_, vy_);
-        const int bw = (w_ + kBlock - 1) / kBlock;
-
-        std::vector<float> xnew(n), Pnew(n);
-        for (int y = 0; y < h_; ++y) {
-            for (int x = 0; x < w_; ++x) {
-                const size_t i = size_t(y) * w_ + x;
-                const int b = (y / kBlock) * bw + (x / kBlock);
-                const float xw = sample(xhat_.data(), w_, h_, x + vx_[b], y + vy_[b]);
-                const float Pm = std::max(0.0f, P_[size_t(std::clamp(int(std::lround(y + vy_[b])), 0, h_ - 1)) * w_ +
-                                                  std::clamp(int(std::lround(x + vx_[b])), 0, w_ - 1)]) + p_.Q;
-                const float d = cur[i] - xw;
-
-                // Local warp-error estimate: mean squared innovation over a 3x3 window, minus the quantiser noise.
-                float M = 0.0f;
-                for (int oy = -1; oy <= 1; ++oy)
-                    for (int ox = -1; ox <= 1; ++ox) {
-                        const int yy = std::clamp(y + oy, 0, h_ - 1), xx = std::clamp(x + ox, 0, w_ - 1);
-                        const int bk = (yy / kBlock) * bw + (xx / kBlock);
-                        const float dk = cur[size_t(yy) * w_ + xx] -
-                                         sample(xhat_.data(), w_, h_, xx + vx_[bk], yy + vy_[bk]);
-                        M += dk * dk;
-                    }
-                M = std::max(0.0f, M / 9.0f - q);
-                const float R = q + M + 1e-3f;
-
-                float omega = 1.0f;
-                if (!p_.plain) {
-                    const float z = std::fabs(d) / std::sqrt(Pm + R);
-                    if (z > 4.685f) omega = 0.0f;
-                    else if (z > p_.huber) omega = p_.huber / z;
-                    st.rejected += (omega < 1.0f) ? 1 : 0;
-                }
-                st.samples++;
-
-                const float K = p_.predict ? 0.0f : omega * Pm / (omega * Pm + R);
-                xnew[i] = xw + K * d;
-                Pnew[i] = std::max((1.0f - K) * Pm, 1e-3f);
-            }
-        }
-        xhat_.swap(xnew);
-        P_.swap(Pnew);
-        prev_in_ = cur;
-        emit(out);
-    }
-
-private:
-    void emit(std::vector<uint8_t> &out) const {
-        const size_t n = size_t(w_) * h_;
-        out.resize(n);
-        for (size_t i = 0; i < n; ++i) out[i] = uint8_t(std::clamp(std::lround(xhat_[i]), 0L, 255L));
-    }
-
-    int w_, h_;
-    Params p_;
-    bool primed_ = false;
-    std::vector<float> xhat_, P_, prev_in_;
-    std::vector<float> vx_, vy_;
+// Per-frame data kept for the window.
+struct Stored {
+    std::vector<uint8_t> y, u, v;
+    int qp = 0;
+    Field mv_prev, mv_next;   // decoder vectors (pixels): cur -> prev (source -1), cur -> next (source +1)
+    bool has_prev_mv = false, has_next_mv = false;
 };
+
+// Build block-level decoder vectors from exported AVMotionVector side data.
+// Each vector is assigned to every 8x8 block whose top-left corner lies inside its destination rectangle.
+void fill_decoder_fields(const AVFrame *f, int w, int h, Stored &s, int mvsign) {
+    // Always allocate zero fields, so an intra frame (no vectors) falls back to zero motion instead of reading empty data.
+    s.mv_prev.resize((w + kBlock - 1) / kBlock, (h + kBlock - 1) / kBlock);
+    s.mv_next.resize(s.mv_prev.bw, s.mv_prev.bh);
+    const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_MOTION_VECTORS);
+    if (!sd) return;
+    const auto *mvs = reinterpret_cast<const AVMotionVector *>(sd->data);
+    const size_t count = sd->size / sizeof(AVMotionVector);
+    for (size_t k = 0; k < count; ++k) {
+        const AVMotionVector &m = mvs[k];
+        const float scale = m.motion_scale ? float(m.motion_scale) : 1.0f;
+        const float dx = mvsign * m.motion_x / scale, dy = mvsign * m.motion_y / scale;
+        Field &field = (m.source < 0) ? s.mv_prev : s.mv_next;
+        if (m.source < 0) s.has_prev_mv = true; else s.has_next_mv = true;
+        for (int by = 0; by < field.bh; ++by)
+            for (int bx = 0; bx < field.bw; ++bx) {
+                const int px = bx * kBlock, py = by * kBlock;
+                if (px >= m.dst_x && px < m.dst_x + m.w && py >= m.dst_y && py < m.dst_y + m.h) {
+                    field.x[size_t(by) * field.bw + bx] = dx;
+                    field.y[size_t(by) * field.bw + bx] = dy;
+                }
+            }
+    }
+}
 
 }  // namespace
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s INPUT OUTPUT.mkv [--q Q] [--qscale S] [--huber C] [--radius R] [--plain] [--off]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s INPUT OUTPUT.mkv [--mv own|decoder] [--sigma S] [--radius R] [--mvsign +1|-1] [--off]\n", argv[0]);
         return 2;
     }
     Params p;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() { return i + 1 < argc ? std::atof(argv[++i]) : 0.0; };
-        if (a == "--q") p.Q = float(next());
-        else if (a == "--qscale") p.qscale = float(next());
-        else if (a == "--huber") p.huber = float(next());
+        if (a == "--sigma") p.sigma = float(next());
         else if (a == "--radius") p.radius = int(next());
-        else if (a == "--plain") p.plain = true;
+        else if (a == "--mvsign") p.mvsign = float(next());
+        else if (a == "--mv") { const std::string m = i + 1 < argc ? argv[++i] : ""; p.decoder_mv = (m == "decoder"); }
         else if (a == "--off") p.off = true;
-        else if (a == "--predict") p.predict = true;
-        else if (a == "--window") p.window = true;
-        else if (a == "--sigma") p.sigma = float(next());
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
 
@@ -251,7 +200,7 @@ int main(int argc, char **argv) {
     const AVCodec *codec = avcodec_find_decoder(par->codec_id);
     AVCodecContext *ctx = avcodec_alloc_context3(codec);
     avcodec_parameters_to_context(ctx, par);
-    ctx->export_side_data |= AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS;
+    ctx->export_side_data |= AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS | AV_CODEC_EXPORT_DATA_MVS;
     if (avcodec_open2(ctx, codec, nullptr) < 0) return 1;
     if (ctx->pix_fmt != AV_PIX_FMT_YUV420P) {
         std::fprintf(stderr, "input must be 8-bit yuv420p (got %s)\n", av_get_pix_fmt_name(ctx->pix_fmt));
@@ -259,89 +208,90 @@ int main(int argc, char **argv) {
     }
     const int w = ctx->width, h = ctx->height;
     const int cw = (w + 1) / 2, ch = (h + 1) / 2;
+    const size_t n = size_t(w) * h;
+
+    std::vector<Stored> store;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    double qp_sum = 0.0;
+
+    auto keep = [&](AVFrame *f) {
+        Stored s;
+        s.y.resize(n);
+        for (int r = 0; r < h; ++r) std::memcpy(s.y.data() + size_t(r) * w, f->data[0] + size_t(r) * f->linesize[0], w);
+        s.u.resize(size_t(cw) * ch);
+        s.v.resize(size_t(cw) * ch);
+        for (int r = 0; r < ch; ++r) {
+            std::memcpy(s.u.data() + size_t(r) * cw, f->data[1] + size_t(r) * f->linesize[1], cw);
+            std::memcpy(s.v.data() + size_t(r) * cw, f->data[2] + size_t(r) * f->linesize[2], cw);
+        }
+        if (const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_VIDEO_ENC_PARAMS))
+            s.qp = reinterpret_cast<AVVideoEncParams *>(sd->data)->qp;
+        qp_sum += s.qp;
+        if (p.decoder_mv) fill_decoder_fields(f, w, h, s, int(p.mvsign));
+        store.push_back(std::move(s));
+    };
+
+    while (av_read_frame(fmt, pkt) >= 0) {
+        if (pkt->stream_index == vs) {
+            avcodec_send_packet(ctx, pkt);
+            while (avcodec_receive_frame(ctx, frame) == 0) { keep(frame); av_frame_unref(frame); }
+        }
+        av_packet_unref(pkt);
+    }
+    avcodec_send_packet(ctx, nullptr);
+    while (avcodec_receive_frame(ctx, frame) == 0) { keep(frame); av_frame_unref(frame); }
 
     const std::string cmd = std::string("ffmpeg -v error -y -f rawvideo -pix_fmt yuv420p -s ") + std::to_string(w) + "x" +
                             std::to_string(h) + " -r 24000/1001 -i - -c:v ffv1 -pix_fmt yuv420p \"" + argv[2] + "\"";
     FILE *sink = popen(cmd.c_str(), "w");
     if (!sink) return 1;
 
-    Fuser fuser(w, h, p);
-    Stats st;
-    std::vector<uint8_t> luma(size_t(w) * h), fused;
-    AVPacket *pkt = av_packet_alloc();
-    AVFrame *frame = av_frame_alloc();
-    long frames = 0;
-    double qp_sum = 0.0;
+    std::vector<float> prevf(n), curf(n), nextf(n), outf;
+    std::vector<uint8_t> yo(n);
+    long missing_mv = 0;
+    for (size_t t = 0; t < store.size(); ++t) {
+        const bool hp = t > 0, hn = t + 1 < store.size();
+        auto to_float = [&](const std::vector<uint8_t> &src, std::vector<float> &dst) {
+            for (size_t i = 0; i < n; ++i) dst[i] = float(src[i]);
+        };
+        to_float(store[t].y, curf);
+        if (hp) to_float(store[t - 1].y, prevf);
+        if (hn) to_float(store[t + 1].y, nextf);
 
-    // Window mode buffers every frame (prototype: O(frames) memory; a sliding window comes later).
-    struct Stored { std::vector<uint8_t> y, u, v; int qp; };
-    std::vector<Stored> store;
-    auto write_planes = [&](const std::vector<uint8_t> &yy, const std::vector<uint8_t> &uu, const std::vector<uint8_t> &vv) {
-        std::fwrite(yy.data(), 1, yy.size(), sink);
-        std::fwrite(uu.data(), 1, uu.size(), sink);
-        std::fwrite(vv.data(), 1, vv.size(), sink);
-    };
-
-    auto handle = [&](AVFrame *f) {
-        for (int r = 0; r < h; ++r) std::memcpy(luma.data() + size_t(r) * w, f->data[0] + size_t(r) * f->linesize[0], w);
-        int qp = 0;
-        if (const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_VIDEO_ENC_PARAMS))
-            qp = reinterpret_cast<AVVideoEncParams *>(sd->data)->qp;
-        qp_sum += qp;
-        if (p.window) {
-            Stored st_;
-            st_.y = luma;
-            st_.qp = qp;
-            st_.u.resize(size_t(cw) * ch);
-            st_.v.resize(size_t(cw) * ch);
-            for (int r = 0; r < ch; ++r) {
-                std::memcpy(st_.u.data() + size_t(r) * cw, f->data[1] + size_t(r) * f->linesize[1], cw);
-                std::memcpy(st_.v.data() + size_t(r) * cw, f->data[2] + size_t(r) * f->linesize[2], cw);
+        Field own_prev, own_next;
+        const Field *fields[2];
+        if (p.off) {
+            outf = curf;
+        } else {
+            Field neg_next;
+            if (p.decoder_mv) {
+                if (hp && !store[t].has_prev_mv) ++missing_mv;
+                fields[0] = &store[t].mv_prev;
+                // Forward neighbour: the next frame's vectors point back to this frame; negate them.
+                if (hn) {
+                    neg_next = store[t + 1].mv_prev;
+                    for (auto &v : neg_next.x) v = -v;
+                    for (auto &v : neg_next.y) v = -v;
+                }
+                fields[1] = &neg_next;
+            } else {
+                if (hp) own_prev = block_match(prevf, curf, w, h, p.radius);
+                if (hn) own_next = block_match(nextf, curf, w, h, p.radius);
+                fields[0] = &own_prev;
+                fields[1] = &own_next;
             }
-            store.push_back(std::move(st_));
-            ++frames;
-            return;
+            window_fuse(curf, prevf, nextf, fields, hp, hn, w, h, p, outf);
         }
-        if (p.off) fused = luma;
-        else fuser.step(luma, qp, fused, st);
-        for (int r = 0; r < h; ++r) std::fwrite(fused.data() + size_t(r) * w, 1, w, sink);
-        for (int pl = 1; pl <= 2; ++pl)
-            for (int r = 0; r < ch; ++r) std::fwrite(f->data[pl] + size_t(r) * f->linesize[pl], 1, cw, sink);
-        ++frames;
-    };
-
-    while (av_read_frame(fmt, pkt) >= 0) {
-        if (pkt->stream_index == vs) {
-            avcodec_send_packet(ctx, pkt);
-            while (avcodec_receive_frame(ctx, frame) == 0) { handle(frame); av_frame_unref(frame); }
-        }
-        av_packet_unref(pkt);
+        for (size_t i = 0; i < n; ++i) yo[i] = uint8_t(std::clamp(std::lround(outf[i]), 0L, 255L));
+        std::fwrite(yo.data(), 1, n, sink);
+        std::fwrite(store[t].u.data(), 1, store[t].u.size(), sink);
+        std::fwrite(store[t].v.data(), 1, store[t].v.size(), sink);
     }
-    avcodec_send_packet(ctx, nullptr);
-    while (avcodec_receive_frame(ctx, frame) == 0) { handle(frame); av_frame_unref(frame); }
-
-    if (p.window) {
-        const size_t n = size_t(w) * h;
-        std::vector<float> prevf(n), curf(n), nextf(n), outf(n);
-        for (size_t t = 0; t < store.size(); ++t) {
-            const bool hp = t > 0, hn = t + 1 < store.size();
-            auto to_float = [&](const std::vector<uint8_t> &src, std::vector<float> &dst) {
-                for (size_t i = 0; i < n; ++i) dst[i] = float(src[i]);
-            };
-            if (hp) to_float(store[t - 1].y, prevf);
-            to_float(store[t].y, curf);
-            if (hn) to_float(store[t + 1].y, nextf);
-            window_fuse(prevf, curf, nextf, hp, hn, w, h, p, outf);
-            std::vector<uint8_t> yo(n);
-            for (size_t i = 0; i < n; ++i) yo[i] = uint8_t(std::clamp(std::lround(outf[i]), 0L, 255L));
-            write_planes(yo, store[t].u, store[t].v);
-        }
-    }
-
     pclose(sink);
-    std::fprintf(stderr, "frames=%ld  mean_qp=%.2f  rejected=%.4f  mode=%s\n", frames,
-                 frames ? qp_sum / frames : 0.0, st.samples ? double(st.rejected) / st.samples : 0.0,
-                 p.window ? "window" : (p.off ? "off" : (p.plain ? "plain" : "robust")));
+    std::fprintf(stderr, "frames=%zu  mean_qp=%.2f  mode=%s  missing_prev_mv=%ld\n", store.size(),
+                 store.empty() ? 0.0 : qp_sum / store.size(), p.off ? "off" : (p.decoder_mv ? "decoder" : "own"),
+                 missing_mv);
     av_packet_free(&pkt);
     av_frame_free(&frame);
     avcodec_free_context(&ctx);
