@@ -151,8 +151,14 @@ smoothing. The correct protocol is as follows:
 
 The order follows from the theory: temporal fusion is the only step that adds information, so it comes first.
 
-1. Decode with metadata: QP per block, frame type, skip flags, motion vectors. In ffmpeg this is probably done with
-   the export-side-data options. The exact flag names must be checked against the installed ffmpeg before use.
+1. Decode with metadata: QP per block, frame type, skip flags, motion vectors.
+
+   Checked (`enhance/src/sideinfo.cpp`, FFmpeg 9.0.2 libavcodec):
+   - H.264 (the 720p reference): exports frame QP (21, constant), per-block QP offsets, and motion vectors.
+   - HEVC (the 1080p test file): exports picture type only. No QP and no motion vectors.
+   So for the HEVC test file the QP and motion inputs of section 2 and section 3 are not available from the
+   decoder. They must come from a bitstream parser (frame QP from the slice header) and from our own motion
+   estimation. Block-level QP needs a coding-unit parse, which is much larger.
 2. Temporal fusion (section 3), with the robust, QP-aware estimator.
 3. Single-frame restoration (section 2, core A or B), inside the admissible set.
 4. Upscaling (section 4), only if a target size is chosen.
