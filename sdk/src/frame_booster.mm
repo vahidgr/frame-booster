@@ -1029,14 +1029,23 @@ void unpackModelOutputs(const Layout& L, MLMultiArray* flow, MLMultiArray* mask,
 // Output encoding arguments. Lossless mode writes FFV1 Matroska (exact frames, for measuring synthesis);
 // otherwise the encoder in opt is used, as MP4 or Matroska.
 std::string videoEncodeArgs(const Options& opt, bool mp4Output) {
-    const std::string paramsArg = opt.encoder_params.empty() ? std::string()
-                                                              : " -x264-params " + quote(opt.encoder_params);
+    // Memory-first defaults (measured at 4K, see benchmarks/performance_log.md).
+    const bool x265 = opt.encoder.find("x265") != std::string::npos;
+    const bool x264 = opt.encoder.find("x264") != std::string::npos;
+    std::string params = opt.encoder_params;
+    if (params.empty()) params = x265 ? "rc-lookahead=10:frame-threads=2" : x264 ? "rc-lookahead=20:threads=4" : "";
+    if (params == "none") params.clear();
+    std::string paramsArg;
+    if (!params.empty() && x265) paramsArg = " -x265-params " + quote(params);
+    else if (!params.empty() && x264) paramsArg = " -x264-params " + quote(params);
+    // HEVC in MP4 needs the hvc1 tag for Apple players.
+    const std::string tagArg = (mp4Output && x265) ? " -tag:v hvc1" : "";
     if (opt.lossless) {
         return "-map '1:s?' -c:a copy -c:s copy -c:v ffv1 -level 3 -pix_fmt rgb24 -f matroska ";
     }
     if (mp4Output) {
         return "-c:a aac -b:a 192k -c:v " + quote(opt.encoder) + " -preset " + quote(opt.preset) + " -crf " +
-               quote(opt.quality) + paramsArg + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
+               quote(opt.quality) + paramsArg + tagArg + " -pix_fmt yuv420p -movflags +faststart -f mp4 ";
     }
     return "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
            " -preset " + quote(opt.preset) + " -crf " + quote(opt.quality) + paramsArg + " -pix_fmt yuv420p -f matroska ";

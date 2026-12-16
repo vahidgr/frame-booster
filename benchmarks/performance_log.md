@@ -62,6 +62,37 @@ The x264 default is now `rc-lookahead=20:threads=4` (decided by the maintainer).
 The time cost falls almost entirely on classical, where the encoder is the bottleneck. The ensemble is limited by
 the Core ML models, so it barely changes. 720p keeps AMT at flow scale 0.5 (quality first).
 
+## Encoder: x265 is the default
+
+Chosen by the maintainer. Rate-distortion against the source, same four-second clips, medium preset:
+
+| Source | Encoder, CRF | File size | PSNR (dB) | SSIM |
+|---|---|---|---|---|
+| 4K | x264 18 (memory settings) | 15.7 MB | 42.49 | 0.9906 |
+| 4K | x265 18 | 10.4 MB | 41.76 | 0.9887 |
+| 4K | x264 20 | 10.2 MB | 41.31 | 0.9878 |
+| 4K | x265 20 | 7.1 MB | 41.00 | 0.9871 |
+| 4K | x264 22 | 6.8 MB | 40.33 | 0.9855 |
+| 4K | x265 22 | 5.0 MB | 40.25 | 0.9855 |
+| 720p | x264 18 | 1.36 MB | 43.27 | 0.9928 |
+| 720p | x265 18 | 1.47 MB | 42.30 | 0.9912 |
+| 720p | x264 20 | 1.07 MB | 41.65 | 0.9896 |
+| 720p | x265 20 | 1.13 MB | 41.14 | 0.9886 |
+
+At 4K, x265 gives about 0.5 dB more quality at the same size. At 720p on this short clip, x264 is better by about
+0.5 dB at the same size. Memory and time at 4K (x265 settings, CRF 18):
+
+| x265 settings | Time | Peak memory | PSNR |
+|---|---|---|---|
+| default | 12.0 s | 2.48 GB | 41.76 |
+| frame-threads=2 | 12.4 s | 2.39 GB | 41.76 |
+| rc-lookahead=10 | 11.2 s | 2.17 GB | 41.66 |
+| rc-lookahead=10:frame-threads=2 (default now) | 12.0 s | 2.07 GB | 41.66 |
+
+The default now uses `rc-lookahead=10:frame-threads=2` for x265 and `rc-lookahead=20:threads=4` for x264. MP4
+output gets the `hvc1` tag. To use x264 again: `--encoder libx264`. The 4K ensemble with these defaults: 16.8 s,
+1.96 GB.
+
 ## Next steps
 
 - Half-precision flow storage (about 65 MB at 4K).
