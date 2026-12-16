@@ -43,9 +43,26 @@ against the reference as the main measures, and the visual crops as the check.
    removal of block squares. The squares the user sees are not visible in this crop, so a crop with strong blocking
    is needed before judging visually.
 
+## Upscale test (equal CRF, not equal bitrate)
+
+Clean reference encoded at a smaller size (x265 CRF 39), decoded, upscaled to 1920x1080 with Lanczos, and scored
+against the clean 1080p reference over the full 12 s:
+
+| coded size | bitrate kb/s | PSNR dB | SSIM | blockiness | sharpness |
+|---|---|---|---|---|---|
+| 1920x1080 (native, no upscale) | 1006 | 33.09 | 0.9348 | 1.15 | 250.5 |
+| 1536x864 (x1.25) | 727 | 31.65 | 0.9206 | 1.04 | 243.6 |
+| 1280x720 (x1.5) | 578 | 30.70 | 0.9095 | 1.07 | 235.7 |
+| 960x540 (x2) | 404 | 29.26 | 0.8878 | 1.13 | 216.8 |
+
+At equal CRF, the native encode wins on every full-reference score. The bitrates differ, so this does not find a sweet
+spot. A fair test needs equal bitrate, and a higher-resolution reference (the 4K corpus clips can give one).
+The upscale option is therefore not settled yet.
+
 ## Open items
 
 - Get QP and block-type side data from the decoder, and make the deblocking thresholds depend on it.
+- Upscale sweet spot: equal-bitrate comparison, with a 4K reference from the corpus.
 - Score on 12 s of footage with more visible blocking, and on a second clean source.
 - Test the decoder-side approach on the real test file once a reference exists.
 
