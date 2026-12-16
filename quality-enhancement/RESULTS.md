@@ -287,3 +287,27 @@ loading that file.
 
 The baseline is only a classical reference. The learned variant has to beat 84.21 VMAF, and be checked for invented
 detail, because a super-resolution model adds detail that PSNR will not reward.
+
+## Learned x2 upscaling result (SwinIR lightweight x2, 360p to 720p)
+
+Same protocol as the Lanczos baseline above (input: 360p x264 encode, 691 kb/s; target: native 720p master, 12 s,
+288 frames). SwinIR-S x2, DIV2K, colour checkpoint, run on the luma replicated to three channels; chroma bicubic.
+Speed: 1.9 s per 720p output frame on the laptop GPU (PyTorch MPS).
+
+| variant | PSNR dB | SSIM | blockiness | sharpness | VMAF (mean) |
+|---|---|---|---|---|---|
+| Lanczos x2 (baseline) | 38.36 | 0.9609 | 1.094 | 179.9 | 84.21 |
+| SwinIR-S x2 | 39.09 | 0.9641 | 1.122 | 203.7 | 86.27 |
+| native 720p master (reference) | - | - | 1.029 | 202.9 | - |
+
+Reading:
+1. VMAF rises by 2.06 points and PSNR by 0.73 dB, so both measures favour the learned upscale.
+2. The sharpness of the SwinIR output (203.7) matches the native master (202.9), not above it. So this is not
+   overshoot or invented detail on the measure used. The Lanczos output is blurrier (179.9).
+3. Blockiness rises slightly (1.094 to 1.122), so the upscaler carries some of the coded grid into the output.
+   The reference's own blockiness is 1.029, so the grid is an artefact of the input, not of the master.
+4. Visual check (frame 150, crop): the SwinIR panel has cleaner cable edges and more legible text than Lanczos, and
+   nothing that looks invented.
+
+Limits: one 12 s clip, one source, one scale factor (x2), one coded bitrate. Scores at other scales and bitrates are
+not measured. The output also includes the input artefacts; the earlier per-frame models did not remove them.

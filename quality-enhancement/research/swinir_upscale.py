@@ -3,7 +3,7 @@
 usage: swinir_upscale.py INPUT.mkv OUTPUT.mkv WEIGHTS.pth NET_DIR
   WEIGHTS: 002_lightweightSR_DIV2K_s64w8_SwinIR-S_x2.pth from the official SwinIR release v0.0
   NET_DIR: folder holding models/network_swinir.py from the SwinIR repository (Apache 2.0)
-NOT RUN YET: loading the weights needs the user's approval (see RESULTS.md).
+Loading the weights was approved by the user; the checkpoint is the colour (3-channel) model.
 """
 import sys, subprocess, json, time
 import numpy as np
@@ -22,7 +22,7 @@ def main(inp, out, weights, net_dir, device="mps"):
     w, h, pf = probe(inp)
     assert pf == "yuv420p", pf
     W, H = 2 * w, 2 * h
-    model = SwinIR(upscale=2, in_chans=1, img_size=64, window_size=8, img_range=1.0, depths=[6, 6, 6, 6],
+    model = SwinIR(upscale=2, in_chans=3, img_size=64, window_size=8, img_range=1.0, depths=[6, 6, 6, 6],
                    embed_dim=60, num_heads=[6, 6, 6, 6], mlp_ratio=2, upsampler="pixelshuffledirect",
                    resi_connection="1conv")
     state = torch.load(weights, map_location="cpu")
@@ -47,8 +47,8 @@ def main(inp, out, weights, net_dir, device="mps"):
             x = torch.from_numpy(y.astype(np.float32) / 255.0)[None, None].to(dev)
             # pad to a multiple of the window size (8), then crop
             ph, pw = (-h) % 8, (-w) % 8
-            xp = F.pad(x, (0, pw, 0, ph), mode="reflect")
-            sr = model(xp)[..., : 2 * h, : 2 * w]
+            xp = F.pad(x.repeat(1, 3, 1, 1), (0, pw, 0, ph), mode="reflect")  # colour model: luma as 3 equal channels
+            sr = model(xp)[:, :1, : 2 * h, : 2 * w]
             y2 = (sr.clamp(0, 1)[0, 0].cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
             enc.stdin.write(y2.tobytes())
             # chroma: plain resampling of the 4:2:0 planes to the new size
