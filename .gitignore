@@ -11,3 +11,4 @@ __pycache__/
 benchmarks/footage/
 benchmarks/.raw/
 benchmarks/.work/
+benchmarks/.cache/
