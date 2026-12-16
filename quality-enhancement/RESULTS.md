@@ -269,3 +269,21 @@ reference path was wrong; the corrected run is the one reported here.
 Status: no learned model has a validated quality gain yet. Next candidates need a perceptual measure as the main
 criterion, not PSNR: a stronger general restoration model, and a super-resolution model that adds detail. Both
 trade PSNR for detail, so they must be judged by VMAF, and checked for hallucination.
+
+## Resolution upscaling: protocol and classical baseline (360p to 720p)
+
+Protocol (THEORY section 4): a native 720p master (the 720p reference, 12 s) is the target. The input is that master
+downscaled to 640x360 with Lanczos, then encoded with x264 CRF 23 (691 kb/s). The output is upscaled 2x to 720p, then
+scored against the native master. Upscaling against a smooth upscaled reference would reward smoothing, so it is not used.
+
+| variant | PSNR dB | SSIM | blockiness | sharpness | VMAF (mean) |
+|---|---|---|---|---|---|
+| Lanczos x2 from the 360p coded input (baseline) | 38.36 | 0.9609 | 1.094 | 179.9 | 84.21 |
+
+Learned x2 upscaling: `research/swinir_upscale.py` (SwinIR lightweight x2, DIV2K; code Apache 2.0, weights from the
+official release v0.0). The script is written but has NOT been run. Loading the downloaded weight file was denied by the
+auto-mode permission check, so the comparison against this baseline is still open. It needs the user's approval for
+loading that file.
+
+The baseline is only a classical reference. The learned variant has to beat 84.21 VMAF, and be checked for invented
+detail, because a super-resolution model adds detail that PSNR will not reward.
