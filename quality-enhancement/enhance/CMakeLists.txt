@@ -14,3 +14,7 @@ target_link_libraries(fe_sideinfo PRIVATE PkgConfig::AV)
 # Temporal fusion prototype (H.264 first; HEVC after the QP parser exists).
 add_executable(fe_fuse src/fuse.cpp)
 target_link_libraries(fe_fuse PRIVATE PkgConfig::AV)
+
+# Spatial TV restoration inside a QP-dependent band (core A approximation).
+add_executable(fe_tvbox src/tvbox.cpp)
+target_link_libraries(fe_tvbox PRIVATE PkgConfig::AV)

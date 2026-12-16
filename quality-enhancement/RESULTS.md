@@ -213,3 +213,30 @@ top of this ceiling.
 Status: temporal averaging of MC neighbours is not a validated improvement on H.264 (both motion sources, all sigmas
 tried). The HEVC port is not started. Next candidates are spatial restoration inside the admissible set (THEORY section
 2, core A), tested against the input on the same control.
+
+## Spatial TV restoration inside a QP band (core A approximation, `enhance/src/tvbox.cpp`)
+
+Same P-only control (input 40.35 dB). Each frame is restored alone, with no temporal term. The band is
+|x - y| <= kappa * Delta(QP), Delta = 0.625 * 2^(QP/6) (H.264 step; QP 30 gives Delta = 20). The TV weight is lambda,
+solved by Chambolle-Pock with 100 iterations.
+
+Approximation, stated plainly: the exact constraint is on transform coefficients (quantisation cells), which
+libavcodec does not export. The band here is in the pixel domain, with the frame QP only (no per-block QP, no
+deblocking model). So this tests the idea, not the exact core A.
+
+| lambda | kappa | PSNR dB | SSIM | blockiness | sharpness |
+|---|---|---|---|---|---|
+| near 0 (check) | 0.1 | 40.35 | 0.9713 | 1.052 | 194.6 |
+| 0.5 | 0.1 | 39.85 | 0.9690 | 1.010 | 185.2 |
+| 2 | 0.1 | 39.58 | 0.9683 | 1.012 | 184.7 |
+| 2 | 0.25 | 36.74 | 0.9504 | 1.012 | 171.3 |
+| 0.5 | 0.25 | 38.27 | 0.9567 | 1.011 | 174.3 |
+| 10 | 0.5 | 31.51 | 0.9073 | 1.013 | 148.6 |
+
+The near-zero check reproduces the input exactly, so the pipeline is correct. Every setting that changes the image loses
+PSNR and sharpness, and the loss grows with lambda and with kappa. Blockiness does fall (1.05 to 1.01), but that is a
+smoothing effect, not a removal of the artifact, and the reference-based scores show it costs more than it gains.
+
+Status: no restoration setting tried beats the input on this control. The exact core A (coefficient-domain constraints
+from the codec's own levels) is not tested. Testing it needs a residual-coefficient parser, which libavcodec does not
+provide.
