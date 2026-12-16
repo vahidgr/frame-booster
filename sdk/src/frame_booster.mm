@@ -568,10 +568,14 @@ public:
             gradB_.push_back(make(levelPixels * sizeof(float) * 2));
             flowF_.push_back(make(levelPixels * sizeof(float) * 2));
             flowG_.push_back(make(levelPixels * sizeof(float) * 2));
-            products_.push_back(make(levelPixels * sizeof(float) * 4));
-            productsY_.push_back(make(levelPixels * sizeof(float)));
-            scratch_.push_back(make(levelPixels * sizeof(float) * 4));
-            scratchY_.push_back(make(levelPixels * sizeof(float)));
+            // The refinement buffers are only used while one level is refined, and the levels run one after another
+            // in the same encoder, so every level shares the finest level's buffers (see refineLevel).
+            if (products_.empty()) {
+                products_.push_back(make(levelPixels * sizeof(float) * 4));
+                productsY_.push_back(make(levelPixels * sizeof(float)));
+                scratch_.push_back(make(levelPixels * sizeof(float) * 4));
+                scratchY_.push_back(make(levelPixels * sizeof(float)));
+            }
             blockForward_.push_back(make(levelBlocks * sizeof(float) * 4));
             blockBackward_.push_back(make(levelBlocks * sizeof(float) * 4));
         }
@@ -666,27 +670,27 @@ private:
                 [enc setBuffer:sourceGradient offset:0 atIndex:2];
                 [enc setBuffer:targetGradient offset:0 atIndex:3];
                 [enc setBuffer:flow offset:0 atIndex:4];
-                [enc setBuffer:products_[l] offset:0 atIndex:5];
-                [enc setBuffer:productsY_[l] offset:0 atIndex:6];
+                [enc setBuffer:products_[0] offset:0 atIndex:5];
+                [enc setBuffer:productsY_[0] offset:0 atIndex:6];
                 [enc setBytes:&image length:sizeof(image) atIndex:7];
             });
             dispatch(enc, boxPipeline_, grid, group, [&] {
-                [enc setBuffer:products_[l] offset:0 atIndex:0];
-                [enc setBuffer:productsY_[l] offset:0 atIndex:1];
-                [enc setBuffer:scratch_[l] offset:0 atIndex:2];
-                [enc setBuffer:scratchY_[l] offset:0 atIndex:3];
+                [enc setBuffer:products_[0] offset:0 atIndex:0];
+                [enc setBuffer:productsY_[0] offset:0 atIndex:1];
+                [enc setBuffer:scratch_[0] offset:0 atIndex:2];
+                [enc setBuffer:scratchY_[0] offset:0 atIndex:3];
                 [enc setBytes:&horizontal length:sizeof(horizontal) atIndex:4];
             });
             dispatch(enc, boxPipeline_, grid, group, [&] {
-                [enc setBuffer:scratch_[l] offset:0 atIndex:0];
-                [enc setBuffer:scratchY_[l] offset:0 atIndex:1];
-                [enc setBuffer:products_[l] offset:0 atIndex:2];
-                [enc setBuffer:productsY_[l] offset:0 atIndex:3];
+                [enc setBuffer:scratch_[0] offset:0 atIndex:0];
+                [enc setBuffer:scratchY_[0] offset:0 atIndex:1];
+                [enc setBuffer:products_[0] offset:0 atIndex:2];
+                [enc setBuffer:productsY_[0] offset:0 atIndex:3];
                 [enc setBytes:&vertical length:sizeof(vertical) atIndex:4];
             });
             dispatch(enc, solvePipeline_, grid, group, [&] {
-                [enc setBuffer:products_[l] offset:0 atIndex:0];
-                [enc setBuffer:productsY_[l] offset:0 atIndex:1];
+                [enc setBuffer:products_[0] offset:0 atIndex:0];
+                [enc setBuffer:productsY_[0] offset:0 atIndex:1];
                 [enc setBuffer:flow offset:0 atIndex:2];
                 [enc setBytes:&image length:sizeof(image) atIndex:3];
             });

@@ -44,8 +44,13 @@ maximum resident set size reported by `/usr/bin/time -l`; the encoder runs as a 
 | Encoder with 2 threads | 2.2 GB, but 16 s instead of 7 s |
 | VideoToolbox H.264 | fastest and leanest, but 1.8 dB lower at the same size, so not the default |
 
+## Changes measured
+
+| Change | Result |
+|---|---|
+| Refinement buffers shared across pyramid levels | classical engine buffers 1089 MB -> 979 MB at 4K; six-clip score unchanged (32.287 dB) |
+
 ## Next steps
 
-- Share the finest-level scratch buffers across pyramid levels (saves about 150 MB at 4K).
 - Half-precision flow storage (about 65 MB at 4K).
 - Measure the ensemble with the encoder settings above.
