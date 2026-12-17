@@ -376,3 +376,65 @@ Reading:
 Limits: three clips, 4 s each, one model (SwinIR-S x2), two CRFs at x2 and one at x1.5. The beach master is derived from
 a 1080p source, so its gain may not carry to native 720p content. These are the first multi-clip numbers, not a
 general claim.
+
+## Blockiness-targeted upscaling: model, preprocessing and scale sweep
+
+Goal (set by the user): remove the blockiness that x2 super-resolution carries from the input, even at 1.5x or 1.25x.
+Target for blockiness: the native master's own value, not 1.0. The masters carry some grid (blockiness 1.007 beach,
+1.023 ref300, 1.035 ref420), so the output should match those values.
+
+Models tested (all official release weights; code licences checked upstream):
+- SwinIR-S classical x2 (Apache 2.0 code)
+- SwinIR-M classical x2 DF2K (Apache 2.0 code)
+- SwinIR-M real-world x2 BSRGAN, PSNR and GAN variants (Apache 2.0 code)
+- Real-ESRGAN x2plus (BSD-3-Clause code; vendored network from BasicSR, Apache 2.0)
+Preprocessing tested (luma, per frame, before super-resolution):
+- none; FBCNN grayscale (Apache 2.0); SwinIR-M colour JPEG-artifact removal, quality 40 (Apache 2.0);
+  SwinIR-M colour denoising, noise 15 (Apache 2.0)
+
+Two mistakes found and corrected during the work, recorded here so the earlier numbers are read correctly:
+1. The JPEG and denoising SwinIR models need an input range of 255 (img_range=255). With range 1 they returned
+   near-black frames (VMAF about 1). The first screen of these pre-filters was discarded and rerun.
+2. The scale comparison was confounded: at the same CRF, a smaller coded frame has more bits per pixel. CRF 23 gave
+   763, 1037 and 1293 kb/s for 360p, 480p and 576p on one clip. The equal-bitrate comparison matches each scale's CRF to
+   the 360p CRF 23 bitrate (within about 6%; `research/make_equal_bitrate.sh`).
+
+Screen 1 (x2, 24 frames, 3 clips, CRF 23; VMAF, blockiness):
+
+| model | pre | ref300 | ref420 | beach | blockiness ref300 / ref420 / beach |
+|---|---|---|---|---|---|
+| Lanczos | none | 89.4 | 81.4 | 83.8 | 1.084 / 1.092 / 1.057 |
+| SwinIR-S classical | none | 88.9 | 85.2 | 92.1 | 1.112 / 1.109 / 1.050 |
+| SwinIR-M classical | none | 88.6 | 84.9 | 91.5 | 1.119 / 1.113 / 1.058 |
+| SwinIR-M real PSNR | none | 98.2 | 91.1 | 97.9 | 1.024 / 1.072 / 0.996 |
+| SwinIR-M real PSNR | FBCNN | 98.9 | 91.2 | 97.5 | 1.022 / 1.069 / 0.993 |
+| SwinIR-M real PSNR | JPEG40 colour | 99.7 | 86.6 | 93.6 | 1.015 / 1.066 / 0.983 |
+| SwinIR-M real PSNR | denoise 15 | 97.5 | 89.7 | 96.9 | 1.019 / 1.064 / 0.985 |
+| SwinIR-M real GAN | none | 90.0 | 81.6 | 87.6 | 1.022 / 1.067 / 1.016 |
+| Real-ESRGAN x2plus | none | 92.1 | 83.2 | 86.0 | 0.989 / 1.021 / 1.015 |
+
+Reading: the real-world model is clearly best for quality. Real-ESRGAN gives the lowest blockiness but lower VMAF, and
+its beach output has a brightness offset of about −2.4 levels, which VMAF penalises. The GAN variant is weaker here.
+The preprocessing filters change little: FBCNN is neutral, and the other two help one clip and hurt the others.
+
+Screen 2 (equal bitrate, 24 frames, real-world model with FBCNN preprocessing and Lanczos baseline):
+
+| method | ref300 VMAF | ref420 VMAF | beach VMAF | ref300 blk | ref420 blk | beach blk |
+|---|---|---|---|---|---|---|
+| SR x2 (360p input) | 98.9 | 91.2 | 97.5 | 1.022 | 1.069 | 0.993 |
+| SR x1.5 (480p input, 960p, to 720p) | 96.6 | 88.8 | 96.8 | 1.006 | 1.042 | 0.998 |
+| SR x1.25 (576p input, 1152p, to 720p) | 95.9 | 88.2 | 95.9 | 1.006 | 1.044 | 0.996 |
+| Lanczos x2 | 89.4 | 81.4 | 83.8 | 1.084 | 1.092 | 1.057 |
+| Lanczos x1.5 | 88.3 | 82.8 | 87.7 | 1.006 | 1.029 | 1.003 |
+| Lanczos x1.25 | 87.7 | 84.0 | 87.8 | 1.021 | 1.041 | 1.007 |
+
+Masters: ref300 1.023, ref420 1.035, beach 1.007.
+
+Reading: x2 gives the best quality, and its blockiness is at the master's level on two clips, but not on ref420. x1.5 and
+x1.25 bring blockiness to the master's level on all three clips, and x1.5 is better than x1.25 on VMAF. The sweet
+spot for this blockiness problem is 1.5x with the real-world model and FBCNN preprocessing: about 2 VMAF below x2,
+about 7 to 8 above Lanczos at the same scale, and blockiness within 0.02 of the master on every clip.
+
+Limits: 24 frames per clip in the screens, three clips, one bitrate tier (CRF 23 equivalent). The confirmation at 96
+frames is in progress. No model has been tested on the user's HEVC test file, and no bitrate tier below CRF 23 equivalent
+has been tested.
