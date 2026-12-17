@@ -311,3 +311,68 @@ Reading:
 
 Limits: one 12 s clip, one source, one scale factor (x2), one coded bitrate. Scores at other scales and bitrates are
 not measured. The output also includes the input artefacts; the earlier per-frame models did not remove them.
+
+## Upscaling benchmark: three clips, two scales, two bitrates
+
+Set: `research/make_upscale_set.sh`, run: `research/run_upscale_set.sh`, scoring: `research/score_set.py`
+(data in `data/upscale_set/`, not tracked). Targets are 720p masters, 4 s each (96 frames, 23.976 fps):
+- ref300 and ref420: 4 s cut from the 720p reference at 300 s and 420 s.
+- beach: 4 s of a 1080p corpus clip (FIFA beach soccer), downscaled to a 720p master.
+
+Inputs: x2 = 640x360 x264 (CRF 23 and CRF 30). x1.5 = 854x480 x264 (CRF 23). Methods: Lanczos to 720p, or SwinIR-S
+x2 (for x1.5: SwinIR x2 to 960p, then Lanczos to 720p).
+
+Note: a 600 s segment was dropped. It is a black fade (mean luma near zero), which gave meaningless 70 dB scores.
+
+Full results (`results.csv`):
+
+| clip | scale | CRF | method | PSNR | SSIM | blockiness | sharpness | VMAF |
+|---|---|---|---|---|---|---|---|---|
+| beach | x2 | 23 | Lanczos | 30.33 | 0.9014 | 1.062 | 356.7 | 83.84 |
+| beach | x2 | 23 | SwinIR | 32.03 | 0.9243 | 1.062 | 435.9 | 92.23 |
+| beach | x2 | 30 | Lanczos | 28.31 | 0.8459 | 1.064 | 336.7 | 65.61 |
+| beach | x2 | 30 | SwinIR | 28.76 | 0.8582 | 1.084 | 392.4 | 71.30 |
+| ref300 | x2 | 23 | Lanczos | 38.22 | 0.9590 | 1.068 | 188.4 | 84.62 |
+| ref300 | x2 | 23 | SwinIR | 38.69 | 0.9609 | 1.091 | 207.3 | 85.75 |
+| ref300 | x2 | 30 | Lanczos | 35.59 | 0.9338 | 1.075 | 180.0 | 70.52 |
+| ref300 | x2 | 30 | SwinIR | 35.60 | 0.9331 | 1.106 | 195.0 | 71.25 |
+| ref420 | x2 | 23 | Lanczos | 38.46 | 0.9593 | 1.088 | 166.5 | 86.75 |
+| ref420 | x2 | 23 | SwinIR | 38.59 | 0.9605 | 1.119 | 181.3 | 88.00 |
+| ref420 | x2 | 30 | Lanczos | 35.21 | 0.9299 | 1.098 | 156.8 | 68.92 |
+| ref420 | x2 | 30 | SwinIR | 35.10 | 0.9286 | 1.138 | 168.4 | 69.86 |
+| beach | x1.5 | 23 | Lanczos | 33.39 | 0.9452 | 1.003 | 405.0 | 93.87 |
+| beach | x1.5 | 23 | SwinIR | 34.14 | 0.9507 | 1.005 | 453.5 | 97.10 |
+| ref300 | x1.5 | 23 | Lanczos | 40.66 | 0.9729 | 1.000 | 201.3 | 90.71 |
+| ref300 | x1.5 | 23 | SwinIR | 40.73 | 0.9725 | 1.003 | 212.5 | 89.49 |
+| ref420 | x1.5 | 23 | Lanczos | 40.47 | 0.9722 | 1.003 | 176.6 | 92.87 |
+| ref420 | x1.5 | 23 | SwinIR | 40.38 | 0.9716 | 1.009 | 185.2 | 92.34 |
+
+SwinIR minus Lanczos (VMAF, PSNR dB, sharpness, blockiness):
+
+| clip | scale | CRF | dVMAF | dPSNR | dSharp | dBlock |
+|---|---|---|---|---|---|---|
+| beach | x2 | 23 | +8.39 | +1.70 | +79.3 | +0.000 |
+| beach | x2 | 30 | +5.70 | +0.45 | +55.7 | +0.019 |
+| ref300 | x2 | 23 | +1.12 | +0.47 | +18.8 | +0.023 |
+| ref300 | x2 | 30 | +0.72 | +0.01 | +15.0 | +0.031 |
+| ref420 | x2 | 23 | +1.25 | +0.12 | +14.8 | +0.031 |
+| ref420 | x2 | 30 | +0.94 | −0.12 | +11.6 | +0.040 |
+| beach | x1.5 | 23 | +3.23 | +0.75 | +48.5 | +0.002 |
+| ref300 | x1.5 | 23 | −1.21 | +0.08 | +11.1 | +0.003 |
+| ref420 | x1.5 | 23 | −0.53 | −0.09 | +8.5 | +0.006 |
+
+Reading:
+1. At x2, SwinIR beats Lanczos on VMAF in all six settings (mean +3.0, range +0.7 to +8.4). The two reference clips
+   gain about +1, and the beach clip gains more (+6 to +8).
+2. At x1.5 the result is mixed: one clip gains +3.2, two lose (−1.2, −0.5). The x1.5 path goes through a 960p
+   intermediate and a second resample, which removes the detail the model adds. So x2 is the scale to use with this
+   model; x1.5 is not supported by this benchmark.
+3. Blockiness rises with SwinIR in every x2 setting (+0.00 to +0.04). The upscaler carries part of the input's grid into
+   the output. This is the main open defect of the learned upscale.
+4. Sharpness rises in every setting, and on the reference clips it stays below or near the master's own sharpness, so
+   this is not clear overshoot.
+5. PSNR changes are small on the reference clips (−0.12 to +0.47 dB), so VMAF is the clearer signal here.
+
+Limits: three clips, 4 s each, one model (SwinIR-S x2), two CRFs at x2 and one at x1.5. The beach master is derived from
+a 1080p source, so its gain may not carry to native 720p content. These are the first multi-clip numbers, not a
+general claim.
