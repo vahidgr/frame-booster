@@ -27,6 +27,10 @@ Total variation made it worse, because ROF favours piecewise-constant images and
 
 ## 2. Shared infrastructure: decoder patch (about 2 days)
 
+Implementation note: the implemented export uses a new public side-data type, `AV_FRAME_DATA_HEVC_CODING_INFO`, not
+`AV_FRAME_DATA_VIDEO_ENC_PARAMS`. `AVVideoEncParams` cannot carry skip flags, boundary strengths, transform sizes or
+motion. See `third_party/ffmpeg/README.md`, Decisions.
+
 libavcodec's HEVC decoder already holds the needed data internally but does not export it:
 - `qp_y_tab`: QP per minimum coding block.
 - `skip_flag`.

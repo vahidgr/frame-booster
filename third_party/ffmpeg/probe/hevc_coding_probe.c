@@ -15,7 +15,6 @@
 #include <libavutil/frame.h>
 #include <libavutil/hevc_coding_info.h>
 
-static int errors = 0;
 
 /* Returns 1 when the frame had a well-formed payload that was printed, 0 when it had none, -1 when malformed. */
 static int summarise(const AVFrame *f, int index)
@@ -70,13 +69,35 @@ static int summarise(const AVFrame *f, int index)
     return 1;
 }
 
+/* Receive every frame available now. EAGAIN and EOF end the loop normally; any other error is counted. */
+static void drain(AVCodecContext *ctx, AVFrame *frame, int *index, int max_frames, int *with_info, int *malformed,
+                  int *errors)
+{
+    while (*index < max_frames) {
+        int r = avcodec_receive_frame(ctx, frame);
+        if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
+            break;
+        if (r < 0) {
+            (*errors)++;
+            break;
+        }
+        {
+            int got = summarise(frame, *index);
+            if (got > 0) (*with_info)++;
+            if (got < 0) (*malformed)++;
+        }
+        (*index)++;
+        av_frame_unref(frame);
+    }
+}
+
 int main(int argc, char **argv)
 {
     AVFormatContext *fmt = NULL;
     AVCodecContext *ctx = NULL;
     AVPacket *pkt = NULL;
     AVFrame *frame = NULL;
-    int vs, index = 0, with_info = 0, max_frames = 1000000, malformed = 0;
+    int vs, index = 0, with_info = 0, max_frames = 1000000, malformed = 0, errors = 0;
     int frame_threads = argc > 3 && strcmp(argv[3], "frame") == 0;
     const AVCodec *codec;
     int ret = 1;
@@ -107,21 +128,13 @@ int main(int argc, char **argv)
     if (!pkt || !frame)
         goto end;
 
-#define DRAIN() do { \
-    while (index < max_frames && avcodec_receive_frame(ctx, frame) == 0) { \
-        int r = summarise(frame, index); \
-        if (r > 0) with_info++; \
-        if (r < 0) malformed++; \
-        index++; \
-        av_frame_unref(frame); \
-    } \
-} while (0)
+#define DRAIN() drain(ctx, frame, &index, max_frames, &with_info, &malformed, &errors)
 
     printf("index,type,qp_mean,qp_min,qp_max,skip_frac,bs_ver_frac,bs_hor_frac,tu_mean_log2,intra_pu_frac\n");
     while (index < max_frames && av_read_frame(fmt, pkt) >= 0) {
         if (pkt->stream_index == vs) {
             int r = avcodec_send_packet(ctx, pkt);
-            while (r == AVERROR(EAGAIN)) {     /* output is full: drain, then send the same packet again */
+            while (r == AVERROR(EAGAIN) && index < max_frames) {   /* output full: drain, resend the packet */
                 DRAIN();
                 r = avcodec_send_packet(ctx, pkt);
             }
