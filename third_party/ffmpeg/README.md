@@ -16,15 +16,18 @@ Apply with `git am` (or `patch -p1`) to a clean FFmpeg 9.0.2 tree:
 2. `0002` install the public header `libavutil/hevc_coding_info.h`.
 3. `0003` do not queue the frame still being decoded for output (single-threaded decoding only). Without this, the
    output queue copies a frame before its frame-end has attached the data.
-4. `0004` review round 1 fixes: motion field and transform-size plane in the payload, a robust flag clear on every
-   exit path, a formatting repair, and frame-thread safety (see below).
+4. `0004` review round 1 and 2 fixes: motion field and transform-size plane in the payload, a robust flag clear on
+   every exit path, a formatting repair, frame-thread safety, payload order (motion first, aligned), the TU plane
+   written independently of deblocking, a const-correct call chain, and the allocation size.
 
-Payload layout: `libavutil/hevc_coding_info.h`. Accessors are provided. Per frame:
-- header: log2 min CB, min CB grid, 4x4 grid, minimum PU grid;
+Payload layout: `libavutil/hevc_coding_info.h`. Accessors are provided. Per frame, in this order:
+- header: log2 min CB, min CB grid, 4x4 grid, minimum PU grid (`int32` each);
+- `mv[min_pu]` (per 4x4 prediction block: mv[4], ref_idx[2], pred_flag), first so that it is aligned;
 - `qp[min_cb]` (int8), `skip[min_cb]`;
-- `bs_ver[4x4]`, `bs_hor[4x4]` (boundary strengths, as libavcodec computes them);
-- `tu_log2[4x4]` (log2 transform size under each 4x4 block; for CUs without a transform tree, the CU size);
-- `mv[min_pu]` (per 4x4 prediction block: mv[4], ref_idx[2], pred_flag).
+- `bs_ver[4x4]`, `bs_hor[4x4]` (boundary strengths as libavcodec computes them; zero when the slice has deblocking
+  disabled);
+- `tu_log2[4x4]` (log2 transform size under each 4x4 block; for CUs without a transform tree, the CU size). Always
+  written, independent of the deblocking flag (`hevc_mark_tu_log2` in patch 0004).
 
 ## Verified
 
@@ -36,6 +39,12 @@ Step 2 measurements (`probe/hevc_coding_probe.c`, single-threaded):
 - HEVC test file, 1080p, 28,480 frames: 28,480 of 28,480 frames carry the payload (`ffprobe` count 28,480).
 - Mean QP 32.3, skip fraction 0.63, mean transform log2 size 5.43, intra prediction units 3%.
 - Output timestamp order identical to the unpatched decoder (first 60 frames).
+
+Deblocking disabled (48 frames, x265 `no-deblock=1`): boundary strengths all zero, as documented; transform-size
+plane written (mean log2 5.3).
+
+Probe exit status: 0 only if every frame has a well-formed payload and no decode error occurred. Frame-threaded runs
+exit 1, as the limit below requires.
 
 Frame threading (`ft` test, 4 threads):
 - Unpatched library: 240 of 240 frames.
@@ -56,11 +65,15 @@ Frame threading (`ft` test, 4 threads):
   after the fix). The enhancement path therefore decodes single-threaded. The consultant's throughput estimate (over
   150 fps for 1080p HEVC at 1 Mb/s) assumes this is acceptable; to be measured.
 
-## Review round 1 (step 2), findings and status
+## Review history (step 2)
 
-Review: NOT ALIGNED. Fixed in `0004`: motion vectors and the TU-size plane were missing; the export type differed
-from the roadmap (decision above); the flag clear had gaps; the probe lacked guards; a formatting break in
-`side_data.c`. Not fixed: frame-thread payload completeness (limit above).
+- Round 1: NOT ALIGNED. Fixed in `0004`: motion vectors and the TU-size plane were missing; the export type differed
+  from the roadmap (decision above); the flag clear had gaps; the probe lacked guards; a formatting break in
+  `side_data.c`.
+- Round 2: NOT ALIGNED. Fixed in round 3: payload size over-allocated; a const-correctness warning; the TU plane was
+  missing when deblocking is off; the motion array was unaligned; the probe ignored packet errors and could exit 0
+  with no frames.
+- Round 3: pending review. Not fixed: frame-thread payload completeness (limit above).
 
 ## Licence
 

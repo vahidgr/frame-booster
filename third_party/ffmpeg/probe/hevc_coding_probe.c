@@ -2,9 +2,10 @@
  * hevc_coding_probe: decode a video with the patched libavcodec and summarise the HEVC coding info per frame
  * (AV_FRAME_DATA_HEVC_CODING_INFO). Research tool for third_party/ffmpeg steps 2 and 3.
  *
- * usage: hevc_coding_probe INPUT [MAX_FRAMES] [frame]   (third argument "frame": enable frame threading)
+ * usage: hevc_coding_probe INPUT [MAX_FRAMES] [frame]   ("frame": frame threading; see the README)
  * output: CSV, one line per output frame:
  *   index,type,qp_mean,qp_min,qp_max,skip_frac,bs_ver_frac,bs_hor_frac,tu_mean_log2,intra_pu_frac
+ * exit status: 0 only if every frame carried a well-formed payload and no decode error occurred.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,11 +15,14 @@
 #include <libavutil/frame.h>
 #include <libavutil/hevc_coding_info.h>
 
+static int errors = 0;
+
+/* Returns 1 when the frame had a well-formed payload that was printed, 0 when it had none, -1 when malformed. */
 static int summarise(const AVFrame *f, int index)
 {
     const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_HEVC_CODING_INFO);
-    const AVHEVCCodingInfo *info;
-    size_t n_cb, n_bs, n_pu, i;
+    AVHEVCCodingInfo *info;
+    size_t n_cb, n_bs, n_pu, expected, i;
     double qsum = 0, tusum = 0;
     int qmin = 127, qmax = -128;
     size_t nskip = 0, nv = 0, nh = 0, nintra = 0;
@@ -28,20 +32,25 @@ static int summarise(const AVFrame *f, int index)
 
     if (!sd)
         return 0;
-    info = (const AVHEVCCodingInfo *)sd->data;
+    if (sd->size < sizeof(AVHEVCCodingInfo)) {
+        fprintf(stderr, "frame %d: payload smaller than its header\n", index);
+        return -1;
+    }
+    info = (AVHEVCCodingInfo *)sd->data;
     n_cb = (size_t)info->min_cb_w * info->min_cb_h;
     n_bs = (size_t)info->bs_w * info->bs_h;
     n_pu = (size_t)info->min_pu_w * info->min_pu_h;
-    if (!n_cb || !n_bs || !n_pu) {
-        fprintf(stderr, "frame %d: empty coding info\n", index);
-        return 0;
+    expected = sizeof(AVHEVCCodingInfo) + n_pu * sizeof(AVHEVCPUMotion) + 2 * n_cb + 3 * n_bs;
+    if (!n_cb || !n_bs || !n_pu || sd->size != expected) {
+        fprintf(stderr, "frame %d: payload size %zu, expected %zu\n", index, (size_t)sd->size, expected);
+        return -1;
     }
-    qp = av_hevc_coding_info_qp((AVHEVCCodingInfo *)info);
-    skip = av_hevc_coding_info_skip((AVHEVCCodingInfo *)info);
-    bv = av_hevc_coding_info_bs_ver((AVHEVCCodingInfo *)info);
-    bh = av_hevc_coding_info_bs_hor((AVHEVCCodingInfo *)info);
-    tu = av_hevc_coding_info_tu_log2((AVHEVCCodingInfo *)info);
-    mv = av_hevc_coding_info_mv((AVHEVCCodingInfo *)info);
+    qp = av_hevc_coding_info_qp(info);
+    skip = av_hevc_coding_info_skip(info);
+    bv = av_hevc_coding_info_bs_ver(info);
+    bh = av_hevc_coding_info_bs_hor(info);
+    tu = av_hevc_coding_info_tu_log2(info);
+    mv = av_hevc_coding_info_mv(info);
     for (i = 0; i < n_cb; i++) {
         qsum += qp[i];
         if (qp[i] < qmin) qmin = qp[i];
@@ -67,7 +76,7 @@ int main(int argc, char **argv)
     AVCodecContext *ctx = NULL;
     AVPacket *pkt = NULL;
     AVFrame *frame = NULL;
-    int vs, index = 0, with_info = 0, max_frames = 1000000;
+    int vs, index = 0, with_info = 0, max_frames = 1000000, malformed = 0;
     int frame_threads = argc > 3 && strcmp(argv[3], "frame") == 0;
     const AVCodec *codec;
     int ret = 1;
@@ -86,8 +95,7 @@ int main(int argc, char **argv)
     if (!ctx || avcodec_parameters_to_context(ctx, fmt->streams[vs]->codecpar) < 0)
         goto end;
     ctx->export_side_data |= AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS;
-    /* Default: one thread, so the result is deterministic. "frame" enables frame threading (see README). */
-    ctx->thread_count = 1;
+    ctx->thread_count = 1;   /* default: deterministic single-threaded decoding */
     if (frame_threads) {
         ctx->thread_type  = FF_THREAD_FRAME;
         ctx->thread_count = 4;
@@ -99,25 +107,36 @@ int main(int argc, char **argv)
     if (!pkt || !frame)
         goto end;
 
+#define DRAIN() do { \
+    while (index < max_frames && avcodec_receive_frame(ctx, frame) == 0) { \
+        int r = summarise(frame, index); \
+        if (r > 0) with_info++; \
+        if (r < 0) malformed++; \
+        index++; \
+        av_frame_unref(frame); \
+    } \
+} while (0)
+
     printf("index,type,qp_mean,qp_min,qp_max,skip_frac,bs_ver_frac,bs_hor_frac,tu_mean_log2,intra_pu_frac\n");
     while (index < max_frames && av_read_frame(fmt, pkt) >= 0) {
-        if (pkt->stream_index == vs && avcodec_send_packet(ctx, pkt) >= 0) {
-            while (avcodec_receive_frame(ctx, frame) == 0 && index < max_frames) {
-                with_info += summarise(frame, index);
-                index++;
-                av_frame_unref(frame);
+        if (pkt->stream_index == vs) {
+            int r = avcodec_send_packet(ctx, pkt);
+            while (r == AVERROR(EAGAIN)) {     /* output is full: drain, then send the same packet again */
+                DRAIN();
+                r = avcodec_send_packet(ctx, pkt);
             }
+            if (r < 0)
+                errors++;
+            DRAIN();
         }
         av_packet_unref(pkt);
     }
-    if (avcodec_send_packet(ctx, NULL) >= 0)
-        while (index < max_frames && avcodec_receive_frame(ctx, frame) == 0) {
-            with_info += summarise(frame, index);
-            index++;
-            av_frame_unref(frame);
-        }
-    fprintf(stderr, "frames=%d with_coding_info=%d threads=%s\n", index, with_info, frame_threads ? "frame" : "single");
-    ret = with_info == index ? 0 : 1;
+    if (avcodec_send_packet(ctx, NULL) < 0)
+        errors++;
+    DRAIN();
+    fprintf(stderr, "frames=%d with_coding_info=%d malformed=%d decode_errors=%d threads=%s\n", index, with_info,
+            malformed, errors, frame_threads ? "frame" : "single");
+    ret = (index > 0 && with_info == index && malformed == 0 && errors == 0) ? 0 : 1;
 end:
     av_frame_free(&frame);
     av_packet_free(&pkt);

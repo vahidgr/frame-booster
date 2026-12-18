@@ -1,7 +1,7 @@
 From 090e4705251ea699a73efe097f9394b94755b7dc Mon Sep 17 00:00:00 2001
 From: dev <dev@local>
 Date: Fri, 18 Dec 2026 22:38:41 +0100
-Subject: [PATCH 4/4] Review fixes: motion field and TU plane in the payload,
+Subject: [PATCH 4/5] Review fixes: motion field and TU plane in the payload,
  robust flag clear, frame-thread safe deferral
 
 ---
