@@ -136,20 +136,20 @@ int main(int argc, char **argv)
             int r = avcodec_send_packet(ctx, pkt);
             int stuck = 0;
             while (r == AVERROR(EAGAIN) && index < max_frames) {   /* output full: drain, resend the packet */
-                int before = index;
+                int before = index, errors_before = errors;
                 DRAIN();
                 if (index == before) {                              /* nothing drained: the decoder is stuck */
+                    if (errors == errors_before) {                  /* count here only if DRAIN did not count it */
+                        fprintf(stderr, "no progress while resending a packet\n");
+                        errors++;
+                    }
                     stuck = 1;
                     break;
                 }
                 r = avcodec_send_packet(ctx, pkt);
             }
-            if (stuck) {                                            /* counted once: a receive error may already be counted */
-                if (errors == 0)
-                    fprintf(stderr, "no progress while resending a packet\n");
-                errors++;
+            if (stuck)
                 break;
-            }
             if (r == AVERROR(EAGAIN))                               /* the frame limit was reached: clean stop */
                 break;
             if (r < 0)
