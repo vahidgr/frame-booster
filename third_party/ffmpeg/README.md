@@ -4,11 +4,9 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Status: step 2 implemented and verified on the test file (single-threaded). Round 11 review: ALIGNED (see
-`reviews/`). Step 3 verified on a 4 s x265 clip (motion and per-block QP still open); its review is in progress. Review history below: rounds 1 to 8 were
-each NOT ALIGNED and their findings were fixed; round 9 found the code aligned and the status line out of date (now
-corrected); round 10 found the allocation statement inexact (fixed: lazy allocation, `0009`); round 11 pending. Probe fixes live in
-the probe, which is not a patch. Steps 3 and 4 are open.
+Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 verified on a
+4 s x265 clip (motion, per-block QP and prediction-unit boundary strength still open); its review is in round 3 (see
+`verification/`). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -96,7 +94,7 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
 - Round 10: NOT ALIGNED. The README described an ungated allocation of the TU array inaccurately, and the frame-thread
   export-off claim had no saved log. Fixed: the allocation is now lazy (`0009`), the README is exact, and the frame-thread
   check is saved in `probe/` with its output.
-- Round 11: pending.
+- Round 11: ALIGNED (`reviews/step2-round11-ALIGNED.md`).
 
 ## Licence
 

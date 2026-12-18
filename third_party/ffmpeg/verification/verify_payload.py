@@ -29,7 +29,7 @@ def check(name, ok, detail=""):
     if not ok:
         fails.append(name)
 
-tot = dict(units=0, bad_k=0, outside=0, nonuniform=0, skip_cb=0, skip_bad=0,
+tot = dict(size6=0, size6_skip=0, skip_edge_unchecked=0, units=0, bad_k=0, outside=0, nonuniform=0, skip_cb=0, skip_bad=0,
            v_edges=0, v_bs=0, v_bs_tu=0, v_tu=0, v_tu_bs=0, v_intra=0, v_intra_bad=0,
            h_edges=0, h_bs=0, h_bs_tu=0, h_tu=0, h_tu_bs=0, h_intra=0, h_intra_bad=0, frames=0, i_frames=0, i_bad=0)
 
@@ -60,6 +60,10 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             if k < 2 or k > 6:                      # 2..5: transform blocks; 6: a 64x64 CU without a transform tree
                 tot["bad_k"] += 1
                 continue
+            if k == 6:
+                tot["size6"] += 1
+                if skip[y // 2, x // 2]:
+                    tot["size6_skip"] += 1
             n = 1 << (k - 2)
             x0, y0 = x - x % n, y - y % n
             if x0 + n > nx or y0 + n > ny:
@@ -77,6 +81,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             tot["skip_cb"] += 1
             y4, x4 = 2 * cy, 2 * cx
             if y4 + 2 > ny or x4 + 2 > nx:
+                tot["skip_edge_unchecked"] += 1
                 continue
             ks = tu[y4:y4 + 2, x4:x4 + 2]
             if not ((ks == ks[0, 0]).all() and ks[0, 0] >= 3):
@@ -88,6 +93,10 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             tot["v_edges"] += 1
             is_tu = ox[y, x - 1] != ox[y, x] or oy[y, x - 1] != oy[y, x]
             bs = bsv[y, x]
+            if not is_tu and pf[y, x - 1] != 0 and pf[y, x] != 0 and (mv[y, x - 1, :10] != mv[y, x, :10]).any():
+                tot["pu_off_tu"] = tot.get("pu_off_tu", 0) + 1       # motion changes across a non-transform edge
+                if bs == 0:
+                    tot["pu_off_tu_bs0"] = tot.get("pu_off_tu_bs0", 0) + 1
             if bs > 0:
                 tot["v_bs"] += 1
                 if is_tu: tot["v_bs_tu"] += 1
@@ -102,6 +111,10 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             tot["h_edges"] += 1
             is_tu = ox[y - 1, x] != ox[y, x] or oy[y - 1, x] != oy[y, x]
             bs = bsho[y, x]
+            if not is_tu and pf[y - 1, x] != 0 and pf[y, x] != 0 and (mv[y - 1, x, :10] != mv[y, x, :10]).any():
+                tot["pu_off_tu"] = tot.get("pu_off_tu", 0) + 1
+                if bs == 0:
+                    tot["pu_off_tu_bs0"] = tot.get("pu_off_tu_bs0", 0) + 1
             if bs > 0:
                 tot["h_bs"] += 1
                 if is_tu: tot["h_bs_tu"] += 1
@@ -125,15 +138,18 @@ check("each unit's aligned square of its size lies inside the picture", tot["out
 check("each unit's aligned square holds one transform size", tot["nonuniform"] == 0, "(violations %d)" % tot["nonuniform"])
 check("skipped min CBs: one transform size >= 8 across the CB", tot["skip_bad"] == 0,
       "(%d skipped, violations %d)" % (tot["skip_cb"], tot["skip_bad"]))
-check("boundary strength > 0 only on transform edges (vertical)", tot["v_bs"] == tot["v_bs_tu"],
+check("boundary strength > 0 only on transform edges (vertical, 8-sample grid)", tot["v_bs"] == tot["v_bs_tu"],
       "(%d of %d)" % (tot["v_bs_tu"], tot["v_bs"]))
-check("boundary strength > 0 only on transform edges (horizontal)", tot["h_bs"] == tot["h_bs_tu"],
+check("boundary strength > 0 only on transform edges (horizontal, 8-sample grid)", tot["h_bs"] == tot["h_bs_tu"],
       "(%d of %d)" % (tot["h_bs_tu"], tot["h_bs"]))
 check("transform edge touching intra has strength 2 (vertical)", tot["v_intra_bad"] == 0,
       "(%d cases, violations %d)" % (tot["v_intra"], tot["v_intra_bad"]))
 check("transform edge touching intra has strength 2 (horizontal)", tot["h_intra_bad"] == 0,
       "(%d cases, violations %d)" % (tot["h_intra"], tot["h_intra_bad"]))
 check("I-frames (encoder type I or i) are fully intra", tot["i_bad"] == 0, "(%d I-frames, violations %d)" % (tot["i_frames"], tot["i_bad"]))
+print("info: transform/CU size 6 units %d (on skipped min CBs %d)" % (tot["size6"], tot["size6_skip"]))
+print("info: skipped min CBs on the picture edge, not checked: %d" % tot["skip_edge_unchecked"])
+print("info: inter edges off transform edges where motion changes: %d (of these with strength 0: %d)" % (tot.get("pu_off_tu", 0), tot.get("pu_off_tu_bs0", 0)))
 print("info: transform edges %d vertical, %d horizontal; strength > 0 on %.1f%% of transform edges (v) and %.1f%% (h)" % (
     tot["v_tu"], tot["h_tu"], 100.0 * tot["v_tu_bs"] / max(tot["v_tu"], 1), 100.0 * tot["h_tu_bs"] / max(tot["h_tu"], 1)))
 sys.exit(1 if fails else 0)
