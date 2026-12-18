@@ -38,4 +38,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 10: NOT ALIGNED. The fingerprint had no command in the results file (now given: `shasum -a 256 frame_*.bin | shasum
   -a 256` in the dump directory); the README said "prediction-unit strength" where the other documents say "prediction-unit
   boundary strength" (corrected); a bare script name here was not a resolvable path (now `../verification/verify_payload.py`).
-- Round 11: pending.
+- Round 11: NOT ALIGNED. The untested list was worded differently in each document, and the round 9 entry claimed it was
+  identical. Fixed: one sentence, used verbatim in the README status, the README step 3 text, the results "Not verified"
+  section and the verdict. The round 9 claim was false when made and is corrected here.
+- Round 12: pending.

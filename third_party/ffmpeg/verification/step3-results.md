@@ -53,11 +53,13 @@ The dump set's fingerprint is computed in the dump directory with `shasum -a 256
 
 ## Not verified
 
-- Motion vectors against the pixels. The payload has no reference POC: `ref_idx` indexes the reference list, not a frame.
-  Checking motion needs the reference POC in the payload.
-- Per-block QP. The QP check uses frame means. The x265 log has no per-block values.
-- The inter zero-strength rule (no coefficients and the same motion gives strength 0): coefficients are not in the payload.
-- Prediction-unit boundary strength (see above).
+Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+
+- Motion vectors: the payload has no reference POC (`ref_idx` indexes the reference list, not a frame); checking motion
+  needs the reference POC in the payload.
+- Per-block QP: the QP check uses frame means, and the x265 log has no per-block values.
+- The inter zero-strength rule: coefficients are not in the payload.
+- Prediction-unit boundary strength: see above.
 
 ## How the verification was corrected (from review)
 
@@ -72,5 +74,4 @@ Review history for step 3 is in `../reviews/step3-rounds.md`.
 Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges,
 intra rule) agree with the rules as implemented in the script; the intra flags also agree with the encoder's frame types. The
 encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values, so
-it checks QP per frame and frame types only. Motion, per-block QP, the inter zero-strength rule and prediction-unit
-boundary strength are not verified.
+it checks QP per frame and frame types only. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
