@@ -51,16 +51,19 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   three sentences were awkward (rewritten); the README's sdk/ path is now marked as the repository root.
 - Round 15: NOT ALIGNED. The intra rule and the edge percentages were described without saying they are measured on the
   8-sample grid (now stated); the POC list was ambiguous (now explicit); the prediction-unit paragraph repeated itself
-  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (now ../../../quality-enhancement/ROADMAPS.md).
+  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (now ../../quality-enhancement/ROADMAPS.md).
 - Round 16: NOT ALIGNED. Two script comments cited probe/ from verification/ (now ../probe/); the README's ROADMAPS path
-  and this file's copy were not resolvable (now ../../../quality-enhancement/ROADMAPS.md); a stray "and" in the results (fixed);
+  and this file's copy were not resolvable (now ../../quality-enhancement/ROADMAPS.md); a stray "and" in the results (fixed);
   "Step 3 verified" overstated a step with open items (now "checked"); the README's SDK line is now marked as the repository root.
 - Round 17: NOT ALIGNED. The README's step 3 text said boundary-strength rules were tested without the 8-sample-grid
-  limit (now stated); a bare ROADMAPS.md path (now ../../../ from reviews/, see round 18); the header path was an FFmpeg source-tree path (now "added by
+  limit (now stated); a bare ROADMAPS.md path (now ../../); the header path was an FFmpeg source-tree path (now "added by
   patch 0001"); "the second" had no clear referent (reworded); "reports the cases it cannot classify" was wrong (the script
   counts them as violations; corrected).
 - Round 18: NOT ALIGNED. Round 17's fixes were claimed but not all made: the header path remained in verify_payload.py (now
   "the public type declared by patch 0001"); "The second" remained in the results (reworded); this file's ROADMAPS path was one
   level short (reviews/ needs ../../../, now corrected); the README's step 3 sentence was a comma splice (rewritten); the
   untested sentence in the verdict paragraph now stands alone; a round 16 comment in the script used x4 for x (fixed).
-- Round 19: pending.
+- Round 19: NOT ALIGNED. My round 18 search-and-replace changed the wording of the earlier round 15, 16 and 17 records, which
+  must say what was true when each round ran; they are restored. Round 18 claimed the script comment was fixed, but the edit
+  was a no-op; the comments now match the code (8-sample grid; the skipped-CB comment states what is tested).
+- Round 20: pending.

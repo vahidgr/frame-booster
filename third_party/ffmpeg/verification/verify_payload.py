@@ -73,7 +73,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
                 tot["nonuniform"] += 1
                 continue
             ox[y, x] = x0; oy[y, x] = y0
-    # skipped min CBs (2x2 units): the four units share one transform size >= 3 and the CB is one aligned block
+    # skipped min CBs (2x2 units): the four units share one transform size of log2 >= 3 (8 samples)
     for cy in range(mch):
         for cx in range(mcw):
             if not skip[cy, cx]:
@@ -87,7 +87,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             if not ((ks == ks[0, 0]).all() and ks[0, 0] >= 3):
                 tot["skip_bad"] += 1
     # transform edges: origin of the square on either side differs
-    # vertical edges at x = 4*x4 with x4 even (x a multiple of 8); horizontal edges at y = 4*y4 with y4 even
+    # 8-sample grid: vertical edges at x a multiple of 8 (x steps by 2 units), horizontal edges at y a multiple of 8
     for y in range(ny):
         for x in range(2, nx, 2):
             tot["v_edges"] += 1
