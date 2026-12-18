@@ -5,8 +5,8 @@ QP per block, skip flags, deblocking boundary strengths, transform sizes and mot
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 verified on a
-4 s x265 clip (motion, per-block QP and prediction-unit boundary strength still open); its review history is in
-`reviews/step3-rounds.md` (rounds 1 to 7 NOT ALIGNED, round 8 pending). Step 4 is open.
+4 s x265 clip (motion, per-block QP, the inter zero-strength rule and prediction-unit boundary strength still open); its review history is in
+`reviews/step3-rounds.md` (rounds 1 to 8 NOT ALIGNED, round 9 pending). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -107,7 +107,8 @@ for distribution is needed before the app ships a patched library.
 3. Verify the HEVC payload (done on a 4 s x265 clip; see `verification/step3-results.md`): QP against the encoder's
    log; transform layout, skip flags, intra flags and the boundary-strength rules, as implemented in the script, for the
    parts that are tested (the inter zero-strength rule and prediction-unit boundary strength are not). The H.264 route in
-   the earlier plan cannot run: the patch is HEVC-only. Motion and per-block QP still need a reference (the payload needs the reference POC).
+   the earlier plan cannot run: the patch is HEVC-only. Motion, per-block QP, the inter zero-strength rule and prediction-unit strength still need checks (motion needs the
+   reference POC in the payload).
 4. Integrate with the probe tool and hand the data to Roadmap 1 (de-terracing) and Roadmap 2 (shrinkage). The SDK in
    `sdk/` and the app stay unchanged.
 

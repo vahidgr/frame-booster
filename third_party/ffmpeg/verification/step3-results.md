@@ -32,7 +32,8 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exi
   inter edges without coefficients and with the same motion. Coefficients are not in the payload, so that rule is not
   tested here.
 - Prediction-unit edges: the rule for motion-based strength is not exercised by this clip. No inter edge off a transform
-  edge has a change in motion vector or reference index (0 found), so no such edge exists to test.
+  edge has a change in motion vector or reference index. The check found 0 such edges in this clip, so the rule is not
+  exercised here; the count is not evidence that the rule holds.
 
 ## Reproducing the results
 
@@ -43,7 +44,8 @@ The structural check reads the payload dumps, which are not committed (82 MB). T
 library (`/private/tmp/claude-501/work/ffmpeg/install`, not in the repository):
 
     x265 clip: ffmpeg -i <720p master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2 x265_720.mkv
-    dumps:     hevc_coding_probe x265_720.mkv 96 frame DUMP_DIR     (writes frame_00000.bin ... frame_00095.bin)
+    dumps:     hevc_coding_probe x265_720.mkv 96 single DUMP_DIR    (writes frame_00000.bin ... frame_00095.bin;
+                                                          `single` is required: frame threads are refused by the patch)
     check:     verify_payload.py DUMP_DIR x265.csv                   (output: verify_output.txt)
 
 The dump set's fingerprint (SHA-256 of the sorted per-file SHA-256 values) is `ad9eafa58623a825ef0be00ffd8ea14016e4009269a9690152a4d29b74080925`.
@@ -65,7 +67,9 @@ silently skipped edge blocks). The script now counts every violation in both dir
 reports the cases it cannot classify. Two false alarms in the checks themselves were found and fixed: a unit tested as if it
 were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 64.
 
-Review history for step 3 is in `reviews/step3-rounds.md`.
+Review history for step 3 is in `../reviews/step3-rounds.md`.
 
 Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges,
-intra rule) agree with the encoder's log and with the rules as implemented in the script. Motion, per-block QP and prediction-unit boundary strength are not verified.
+intra rule) agree with the rules as implemented in the script; the intra flags also agree with the encoder's frame types. The
+encoder's log holds only frame type, POC and frame QP, so it checks nothing per block. Motion, per-block QP, the inter
+zero-strength rule and prediction-unit boundary strength are not verified.
