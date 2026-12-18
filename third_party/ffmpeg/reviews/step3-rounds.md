@@ -51,9 +51,9 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   three sentences were awkward (rewritten); the README's sdk/ path is now marked as the repository root.
 - Round 15: NOT ALIGNED. The intra rule and the edge percentages were described without saying they are measured on the
   8-sample grid (now stated); the POC list was ambiguous (now explicit); the prediction-unit paragraph repeated itself
-  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (now ../../quality-enhancement/ROADMAPS.md).
+  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (as written at round 15; corrected in round 18).
 - Round 16: NOT ALIGNED. Two script comments cited probe/ from verification/ (now ../probe/); the README's ROADMAPS path
-  and this file's copy were not resolvable (now ../../quality-enhancement/ROADMAPS.md); a stray "and" in the results (fixed);
+  and this file's copy were not resolvable (as written at round 16; corrected in round 18); a stray "and" in the results (fixed);
   "Step 3 verified" overstated a step with open items (now "checked"); the README's SDK line is now marked as the repository root.
 - Round 17: NOT ALIGNED. The README's step 3 text said boundary-strength rules were tested without the 8-sample-grid
   limit (now stated); a bare ROADMAPS.md path (now ../../); the header path was an FFmpeg source-tree path (now "added by
@@ -73,4 +73,8 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 21: NOT ALIGNED. The prediction-unit zero count was not limited to the 8-sample grid (now stated); the results'
   correction history cited findings that the round record does not contain (rewritten to match this file); the README's
   "review history" now says step 3's.
-- Round 22: pending.
+- Round 22: NOT ALIGNED. The results stated the intra rule without its grid limit and the README without its transform-edge
+  limit (both now stated); the correction paragraph covered rounds 1 to 3 only (now says rounds 4 to 22 are in this file);
+  two quotations of old paths are now marked as historical; a comment claimed a check the code does not make (reworded);
+  two sentences were awkward (rewritten).
+- Round 23: pending.
