@@ -5,7 +5,7 @@ QP per block, skip flags, deblocking boundary strengths, transform sizes and mot
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded). Round 11 review: ALIGNED (see
-`reviews/`). Review history below: rounds 1 to 8 were
+`reviews/`). Step 3 verified on a 4 s x265 clip (motion and per-block QP still open); its review is in progress. Review history below: rounds 1 to 8 were
 each NOT ALIGNED and their findings were fixed; round 9 found the code aligned and the status line out of date (now
 corrected); round 10 found the allocation statement inexact (fixed: lazy allocation, `0009`); round 11 pending. Probe fixes live in
 the probe, which is not a patch. Steps 3 and 4 are open.
@@ -106,8 +106,10 @@ for distribution is needed before the app ships a patched library.
 
 ## Plan (remaining)
 
-3. Verify on the H.264 reference: compare the patched payload with the QP and motion the unpatched decoder exports
-   (H.264 exports both), and check the boundary strengths against the decoded edges.
+3. Verify the HEVC payload against independent references (done on a 4 s x265 clip; see
+   `verification/step3-results.md`): QP against the encoder's log; transform layout, skip flags, intra flags and the
+   boundary-strength rules against the codec's own rules. The H.264 route in the earlier plan cannot run: the patch is
+   HEVC-only. Motion and per-block QP still need a reference (the payload needs the reference POC).
 4. Integrate with the probe tool and hand the data to Roadmap 1 (de-terracing) and Roadmap 2 (shrinkage). The SDK in
    `sdk/` and the app stay unchanged.
 

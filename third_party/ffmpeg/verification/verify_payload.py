@@ -38,6 +38,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
     buf = open(path, "rb").read()
     log2cb, mcw, mch, bsw, bsh, mpw, mph = HDR.unpack_from(buf, 0)
     assert (mpw, mph) == (nx, ny), ("PU grid", mpw, mph, nx, ny)
+    assert log2cb == 3, ("min CB is not 8 luma samples", log2cb)   # the skip check below assumes 2x2 units
     off = HDR.size
     mv = np.frombuffer(buf, np.uint8, mpw * mph * 12, off).reshape(mph, mpw, 12); off += mpw * mph * 12
     off += mcw * mch                                         # qp (not checked here)
@@ -56,7 +57,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
         for x in range(nx):
             tot["units"] += 1
             k = int(tu[y, x])
-            if k < 2 or k > 6:                      # 2..5: transform blocks; 6: a 64x64 skipped CU (CU size)
+            if k < 2 or k > 6:                      # 2..5: transform blocks; 6: a 64x64 CU without a transform tree
                 tot["bad_k"] += 1
                 continue
             n = 1 << (k - 2)
@@ -111,13 +112,15 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
                     tot["h_intra"] += 1
                     if bs != 2: tot["h_intra_bad"] += 1
     # intra frames: the encoder says I; every prediction unit must be intra
+    if poc not in types:
+        tot["no_type"] = tot.get("no_type", 0) + 1
     if types.get(poc, "").upper().startswith("I"):   # I-SLICE, or i-SLICE for a scene-cut I-frame
         tot["i_frames"] += 1
         if not (pf == 0).all():
             tot["i_bad"] += 1
 
-print("frames %d, units %d, I-frames %d" % (tot["frames"], tot["units"], tot["i_frames"]))
-check("transform/CU sizes are log2 2..6 (64 only for skipped CUs)", tot["bad_k"] == 0, "(violations %d)" % tot["bad_k"])
+print("frames %d, units %d, I-frames %d, frames without an encoder type %d" % (tot["frames"], tot["units"], tot["i_frames"], tot.get("no_type", 0)))
+check("transform/CU sizes are log2 2..6 (6 = CU without a transform tree)", tot["bad_k"] == 0, "(violations %d)" % tot["bad_k"])
 check("each unit's aligned square of its size lies inside the picture", tot["outside"] == 0, "(violations %d)" % tot["outside"])
 check("each unit's aligned square holds one transform size", tot["nonuniform"] == 0, "(violations %d)" % tot["nonuniform"])
 check("skipped min CBs: one transform size >= 8 across the CB", tot["skip_bad"] == 0,
@@ -130,7 +133,7 @@ check("transform edge touching intra has strength 2 (vertical)", tot["v_intra_ba
       "(%d cases, violations %d)" % (tot["v_intra"], tot["v_intra_bad"]))
 check("transform edge touching intra has strength 2 (horizontal)", tot["h_intra_bad"] == 0,
       "(%d cases, violations %d)" % (tot["h_intra"], tot["h_intra_bad"]))
-check("I-frames (encoder type I) are fully intra", tot["i_bad"] == 0, "(%d I-frames, violations %d)" % (tot["i_frames"], tot["i_bad"]))
+check("I-frames (encoder type I or i) are fully intra", tot["i_bad"] == 0, "(%d I-frames, violations %d)" % (tot["i_frames"], tot["i_bad"]))
 print("info: transform edges %d vertical, %d horizontal; strength > 0 on %.1f%% of transform edges (v) and %.1f%% (h)" % (
     tot["v_tu"], tot["h_tu"], 100.0 * tot["v_tu_bs"] / max(tot["v_tu"], 1), 100.0 * tot["h_tu_bs"] / max(tot["h_tu"], 1)))
 sys.exit(1 if fails else 0)
