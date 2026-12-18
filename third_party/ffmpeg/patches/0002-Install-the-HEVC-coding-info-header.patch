@@ -1,7 +1,7 @@
 From 60bf31e4fc509ee9878abcd69c4717884f30a4a4 Mon Sep 17 00:00:00 2001
 From: dev <dev@local>
 Date: Fri, 18 Dec 2026 22:24:46 +0100
-Subject: [PATCH 2/8] Install the HEVC coding-info header
+Subject: [PATCH 2/9] Install the HEVC coding-info header
 
 ---
  libavutil/Makefile | 1 +

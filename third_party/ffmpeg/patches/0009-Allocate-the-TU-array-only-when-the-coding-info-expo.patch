@@ -1,0 +1,60 @@
+From 6ecd1407be19dd90eeb7c67bdb60c19343680d28 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Fri, 18 Dec 2026 23:07:04 +0100
+Subject: [PATCH 9/9] Allocate the TU array only when the coding-info export is
+ requested
+
+---
+ libavcodec/hevc/hevcdec.c | 16 +++++++++++-----
+ libavcodec/hevc/hevcdec.h |  1 +
+ 2 files changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index bcf1625..2629266 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -141,9 +141,6 @@ static int pic_arrays_init(HEVCLayerContext *l, const HEVCSPS *sps)
+     if (!l->qp_y_tab || !l->filter_slice_edges || !l->tab_slice_address)
+         goto fail;
+ 
+-    l->tu_log2 = av_calloc(l->bs_width, l->bs_height);
+-    if (!l->tu_log2)
+-        goto fail;
+     l->horizontal_bs = av_calloc(l->bs_width, l->bs_height);
+     l->vertical_bs   = av_calloc(l->bs_width, l->bs_height);
+     if (!l->horizontal_bs || !l->vertical_bs)
+@@ -3294,8 +3291,17 @@ static int hevc_frame_start(HEVCContext *s, HEVCLayerContext *l,
+ 
+     memset(l->horizontal_bs, 0, l->bs_width * l->bs_height);
+     l->export_tu = !!(s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS);
+-    if (l->export_tu)
+-        memset(l->tu_log2, 0, l->bs_width * l->bs_height);
++    if (l->export_tu) {
++        /* allocated only when the export is requested: export-off decoding has no new allocation */
++        if (!l->tu_log2 || l->tu_log2_size != (size_t)l->bs_width * l->bs_height) {
++            av_freep(&l->tu_log2);
++            l->tu_log2 = av_calloc(l->bs_width, l->bs_height);
++            if (!l->tu_log2)
++                return AVERROR(ENOMEM);
++            l->tu_log2_size = (size_t)l->bs_width * l->bs_height;
++        }
++        memset(l->tu_log2, 0, l->tu_log2_size);
++    }
+     memset(l->vertical_bs,   0, l->bs_width * l->bs_height);
+     memset(l->cbf_luma,      0, sps->min_tb_width * sps->min_tb_height);
+     memset(l->is_pcm,        0, (sps->min_pu_width + 1) * (sps->min_pu_height + 1));
+diff --git a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
+index 09ccd2b..b87775e 100644
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -483,6 +483,7 @@ typedef struct HEVCLayerContext {
+     uint8_t                *vertical_bs;
+     uint8_t                *tu_log2;   ///< log2 transform size per 4x4 luma block (research patch)
+     int                     export_tu; ///< set when the coding info is exported (research patch)
++    size_t                  tu_log2_size; ///< entries allocated for tu_log2 (research patch)
+ 
+     uint8_t                *sao_pixel_buffer_h[3];
+     uint8_t                *sao_pixel_buffer_v[3];
+-- 
+2.54.0 (Apple Git-157)
+
