@@ -1,0 +1,24 @@
+From 60bf31e4fc509ee9878abcd69c4717884f30a4a4 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Fri, 18 Dec 2026 22:24:46 +0100
+Subject: [PATCH 2/3] Install the HEVC coding-info header
+
+---
+ libavutil/Makefile | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/libavutil/Makefile b/libavutil/Makefile
+index 3948122..ff59719 100644
+--- a/libavutil/Makefile
++++ b/libavutil/Makefile
+@@ -37,6 +37,7 @@ HEADERS = adler32.h                                                     \
+           file.h                                                        \
+           film_grain_params.h                                           \
+           frame.h                                                       \
++          hevc_coding_info.h                                            \
+           hash.h                                                        \
+           hdr_dynamic_metadata.h                                        \
+           hdr_dynamic_vivid_metadata.h                                  \
+-- 
+2.54.0 (Apple Git-157)
+

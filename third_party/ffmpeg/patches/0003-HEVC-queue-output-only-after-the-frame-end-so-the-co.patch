@@ -1,0 +1,78 @@
+From d63219180c453743147d7dafa03bfbfa6ffa549a Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Fri, 18 Dec 2026 22:32:48 +0100
+Subject: [PATCH 3/3] HEVC: queue output only after the frame-end, so the
+ coding info is attached to every frame
+
+---
+ libavcodec/hevc/hevcdec.c | 7 ++++++-
+ libavcodec/hevc/hevcdec.h | 2 ++
+ libavcodec/hevc/refs.c    | 5 +++++
+ 3 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index c3da5f1..5322b60 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -3524,9 +3524,12 @@ static int hevc_frame_end(HEVCContext *s, HEVCLayerContext *l)
+ 
+     if (s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) {
+         ret = hevc_export_coding_info(l, out->f);
+-        if (ret < 0)
++        if (ret < 0) {
++            out->flags &= ~HEVC_FRAME_FLAG_DECODING;
+             return ret;
++        }
+     }
++    out->flags &= ~HEVC_FRAME_FLAG_DECODING;
+ 
+     if (s->avctx->hwaccel) {
+         ret = FF_HW_SIMPLE_CALL(s->avctx, end_frame);
+@@ -3827,6 +3830,8 @@ fail:
+ 
+         if (ret >= 0)
+             ret = hevc_frame_end(s, l);
++        else
++            l->cur_frame->flags &= ~HEVC_FRAME_FLAG_DECODING;
+ 
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_report(&l->cur_frame->tf, INT_MAX);
+diff --git a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
+index b21d82b..faf3d1c 100644
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -356,6 +356,8 @@ typedef struct DBParams {
+ #define HEVC_FRAME_FLAG_LONG_REF  (1 << 2)
+ #define HEVC_FRAME_FLAG_UNAVAILABLE (1 << 3)
+ #define HEVC_FRAME_FLAG_CORRUPT (1 << 4)
++/* Set while a frame is being decoded: it must not be queued for output before its frame-end (coding info export). */
++#define HEVC_FRAME_FLAG_DECODING (1 << 5)
+ 
+ typedef struct HEVCFrame {
+     union {
+diff --git a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
+index 005f416..f7666b0 100644
+--- a/libavcodec/hevc/refs.c
++++ b/libavcodec/hevc/refs.c
+@@ -245,6 +245,7 @@ int ff_hevc_set_new_ref(HEVCContext *s, HEVCLayerContext *l, int poc)
+     else
+         ref->flags = HEVC_FRAME_FLAG_SHORT_REF;
+ 
++    ref->flags |= HEVC_FRAME_FLAG_DECODING;
+     ref->poc      = poc;
+     ref->f->crop_left   = l->sps->output_window.left_offset;
+     ref->f->crop_right  = l->sps->output_window.right_offset;
+@@ -304,6 +305,10 @@ int ff_hevc_output_frames(HEVCContext *s,
+              (nb_dpb[0] > max_dpb || nb_dpb[1] > max_dpb))) {
+             HEVCFrame *frame = &s->layers[min_layer].DPB[min_idx];
+             AVFrame *f = frame->needs_fg ? frame->frame_grain : frame->f;
++
++            /* The smallest POC is still being decoded: wait for its frame-end, output on the next call. */
++            if (frame->flags & HEVC_FRAME_FLAG_DECODING)
++                return 0;
+             int output = !discard && (layers_active_output & (1 << min_layer));
+ 
+             if (output) {
+-- 
+2.54.0 (Apple Git-157)
+
