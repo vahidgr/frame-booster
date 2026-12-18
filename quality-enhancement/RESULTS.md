@@ -508,3 +508,38 @@ Findings:
    5 GB instead of exhausting the machine.
 
 Not done: a Core ML export of either model, and a quality-speed check of Real-ESRGAN at the 1.5x sweet spot.
+
+## Tiles with blended seams and a tile cache (prototype, Python research)
+
+Plan from the user: (1) process each frame in tiles, so memory is bounded; (2) reuse a tile's result when the same
+content recurs in the next frame (shifted, with a small brightness change); (3) keep gradients, so the tiles blend
+without visible seams. Design: `research/tile_cache.py`. Tiles are 128 px input windows at stride 96, super-resolved
+x2 by the real-world SwinIR, and blended with Hann weights normalised by their sum.
+
+Seams (`research/seam_check.py`, one 360p frame where the whole frame fits): tiled against whole-frame output is
+50.4 dB. The mean error is 0.25 levels within 8 px of a seam, 0.22 at 8 to 32 px and 0.15 in the interior. The seams
+are not visible.
+
+Cache, first premise check (`research/tile_hits.py`, 128 px tiles, previous frame, +-24 px search, NCC >= 0.97):
+- 300 s clip: 86% of tiles match, median residual 1.6 levels after the brightness correction.
+- 420 s clip: 75% match, residual 2.2 levels.
+- beach (football, camera movement): 39% match, residual 4.9 levels.
+
+Cache prototype (8 frames per clip, `research/tile_cache.py`):
+
+| clip | hit rate | full tiled, s/frame | with cache, s/frame | cache error vs full (PSNR) |
+|---|---|---|---|---|
+| 300 s | 61% | 50 | 20 | 41.0 dB |
+| beach | 27% | 54 | 40 | 41.1 dB |
+
+Reading:
+1. Tiling with blended seams works. Memory is bounded by the tile size.
+2. The cache helps static or slow content (2.5x) and little on camera-movement football (1.35x).
+3. The cache error is small (41 dB against the full tiled output). The premise "most tiles repeat" holds for static
+   scenes only, and the user's main content (football) is the weaker case.
+4. The cache alone is far from real time: 20 to 40 s per 720p frame with SwinIR. The per-tile model cost is the limit.
+   The next measurement should be the same tiling and cache with a faster per-tile model (Real-ESRGAN was 15 to 25 times
+   faster on whole frames). Its per-tile cost was not measured here.
+
+Status: research prototype only, in Python. Production code must be C++ per the user's rule. Not done: the C++
+implementation, a Real-ESRGAN tile benchmark, and an end-to-end VMAF check of the tiled output against a master.
