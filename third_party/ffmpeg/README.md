@@ -4,7 +4,9 @@ Purpose: export, per decoded HEVC frame, the coding metadata that the pure-math 
 (ROADMAPS.md section 2): QP per block, skip flags, motion vectors and deblocking boundary strengths. Today libavcodec
 keeps these internally and exports them only for H.264 (QP and motion vectors) and MPEG-2/VP9.
 
-Status: step 1 of 4 done (source verified). No patch code yet.
+Status: step 1 of 4 done (source verified, reviewed ALIGNED by two Haiku agents). No patch code yet.
+
+**Approval gate:** step 2 changes a third-party library (LGPL). It does not start until the user approves it.
 
 ## Source
 
@@ -18,10 +20,10 @@ Status: step 1 of 4 done (source verified). No patch code yet.
 
 | Consultant name | Where it lives | Verified |
 |---|---|---|
-| `qp_y_tab` | `libavcodec/hevc/hevcdec.h:478`, `int8_t *`, per minimum coding block (`min_cb_width`). Written in `hevcdec.c:2579`. Read in `hevc/filter.c`. | yes |
+| `qp_y_tab` | `libavcodec/hevc/hevcdec.h:478`, `int8_t *`, per minimum coding block (`min_cb_width`). Written in `hevcdec.c:2579`. Read in `hevc/filter.c`. Allocated at `hevcdec.c:135` under a misleading name (`pic_size_in_ctb`), sized from `log2_min_cb_size` (`hevcdec.c:108`). | yes |
 | `skip_flag` | `libavcodec/hevc/hevcdec.h:465`, `uint8_t *`. Written in `hevcdec.c:2446` and `:2453`. | yes |
 | `tab_mvf` (motion vectors) | `libavcodec/hevc/hevcdec.h:369`, per frame, `MvField`. Allocated in `refs.c:172`. | yes |
-| `vertical_bs` / `horizontal_bs` | `libavcodec/hevc/hevcdec.h:480-481`, `uint8_t *`, 4x4 luma grid (`bs_width`, index `>> 2`). Read in `hevc/filter.c:552-617`. | yes |
+| `vertical_bs` / `horizontal_bs` | `libavcodec/hevc/hevcdec.h:480-481`, `uint8_t *`, 4x4 luma grid (`bs_width = (w >> 2) + 1`, index `>> 2`, `hevcdec.c:113`). Read in `hevc/filter.c:552-651`. Written in `ff_hevc_deblocking_boundary_strengths` (`filter.c:742`, writes at `:791-862`). Boundary strengths mark TU and PU edges on the 8 px grid. | yes |
 | TU size | Not verified yet. The roadmap asks for log2 TU size as an extra plane. | open |
 
 Export pattern already in the codebase: `h264dec.c:832` calls `av_video_enc_params_create_side_data(f,
