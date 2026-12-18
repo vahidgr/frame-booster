@@ -12,8 +12,13 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   script was no longer in the repository, and a README status that contradicted itself. Fixed: prediction-unit edges
   checked (both sides inter, none off a transform edge in this clip), size-6 units counted by skip state, the pixel-step
   claim removed, and the README status corrected.
-- Round 4: NOT ALIGNED (minor). Printed output did not back the I-frame POCs and the clip's encode settings, the README
-  cited a step 3 review that was not in the repository, and the motion comparison covered the reference index as well
-  as the vector. Fixed in this file's round 5 changes: the script prints the intra-typed POCs, the results file uses
-  the printed wording, and this history is the step 3 review record.
-- Round 5: pending.
+- Round 4: NOT ALIGNED (minor). The printed output did not back the I-frame POCs and the encode settings; the README
+  cited a step 3 review that was not in the repository; the motion comparison covered the reference index as well as the
+  vector. Fixed in commit ac65f07: the script prints the intra-typed POCs, the results file states the encode command, the
+  motion check wording covers the vector and the reference index, and this history file was written. The round 4 motion
+  wording was not separately tested.
+- Round 5: NOT ALIGNED. The README claimed the boundary-strength rules were verified, but the inter zero-strength rule is
+  untested and prediction-unit boundary strength is open; the results file pointed to encode notes that did not exist;
+  the round 4 entry named the wrong commit for its fixes; and two reviewer scratch files had been written outside the
+  repository (removed).
+- Round 6: pending.

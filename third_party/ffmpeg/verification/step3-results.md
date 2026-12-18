@@ -1,7 +1,7 @@
 # Step 3 verification: is the HEVC payload what it claims to be?
 
-Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with `csv` log; the encode command is in the
-verification notes). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE) and POC 23 and 84
+Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with the `csv` log option; the command is
+`ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE) and POC 23 and 84
 (i-SLICE; the x265 log marks them scenecut=1). The payload was dumped with `probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
 index = POC for this clip).
 
@@ -51,5 +51,5 @@ were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 6
 
 Review history for step 3 is in `reviews/step3-rounds.md`.
 
-Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the boundary-strength rules agree with the
-encoder's log and the codec's own rules. Motion, per-block QP and prediction-unit boundary strength are not verified.
+Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges, intra
+rule) agree with the encoder's log and the codec's own rules. Motion, per-block QP and prediction-unit boundary strength are not verified.
