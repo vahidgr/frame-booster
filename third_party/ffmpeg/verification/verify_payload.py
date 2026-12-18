@@ -129,6 +129,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
         tot["no_type"] = tot.get("no_type", 0) + 1
     if types.get(poc, "").upper().startswith("I"):   # I-SLICE, or i-SLICE for a scene-cut I-frame
         tot["i_frames"] += 1
+        tot.setdefault("i_pocs", []).append(poc)
         if not (pf == 0).all():
             tot["i_bad"] += 1
 
@@ -146,10 +147,11 @@ check("transform edge touching intra has strength 2 (vertical)", tot["v_intra_ba
       "(%d cases, violations %d)" % (tot["v_intra"], tot["v_intra_bad"]))
 check("transform edge touching intra has strength 2 (horizontal)", tot["h_intra_bad"] == 0,
       "(%d cases, violations %d)" % (tot["h_intra"], tot["h_intra_bad"]))
+print("info: intra-typed frames (POC) %s" % tot.get("i_pocs", []))
 check("I-frames (encoder type I or i) are fully intra", tot["i_bad"] == 0, "(%d I-frames, violations %d)" % (tot["i_frames"], tot["i_bad"]))
 print("info: transform/CU size 6 units %d (on skipped min CBs %d)" % (tot["size6"], tot["size6_skip"]))
 print("info: skipped min CBs on the picture edge, not checked: %d" % tot["skip_edge_unchecked"])
-print("info: inter edges off transform edges where motion changes: %d (of these with strength 0: %d)" % (tot.get("pu_off_tu", 0), tot.get("pu_off_tu_bs0", 0)))
+print("info: inter edges off transform edges where the motion vector or reference index changes: %d (of these with strength 0: %d)" % (tot.get("pu_off_tu", 0), tot.get("pu_off_tu_bs0", 0)))
 print("info: transform edges %d vertical, %d horizontal; strength > 0 on %.1f%% of transform edges (v) and %.1f%% (h)" % (
     tot["v_tu"], tot["h_tu"], 100.0 * tot["v_tu_bs"] / max(tot["v_tu"], 1), 100.0 * tot["h_tu_bs"] / max(tot["h_tu"], 1)))
 sys.exit(1 if fails else 0)

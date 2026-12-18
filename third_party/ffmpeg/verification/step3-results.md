@@ -1,7 +1,8 @@
 # Step 3 verification: is the HEVC payload what it claims to be?
 
-Clip: 4 s of the 720p master, encoded with x265 (medium, CRF 28, `csv` log). 96 frames. I-frames: POC 0 (I-SLICE), and
-POC 23 and 84 (i-SLICE, scene cuts). The payload was dumped with `probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
+Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with `csv` log; the encode command is in the
+verification notes). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE) and POC 23 and 84
+(i-SLICE; the x265 log marks them scenecut=1). The payload was dumped with `probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
 index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
@@ -29,7 +30,7 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exi
   inter edges without coefficients and with the same motion. Coefficients are not in the payload, so that rule is not
   tested here.
 - Prediction-unit edges: the rule for motion-based strength is not exercised by this clip. No inter edge off a transform
-  edge has a motion change (0 found), so no such edge exists to test.
+  edge has a change in motion vector or reference index (0 found), so no such edge exists to test.
 
 ## Not verified
 
@@ -47,6 +48,8 @@ claims. Rounds 2 and 3 found further overstatements (the cause of size 6, the pi
 silently skipped edge blocks). The script now counts every violation in both directions, asserts the minimum CB size, and
 reports the cases it cannot classify. Two false alarms in the checks themselves were found and fixed: a unit tested as if it
 were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 64.
+
+Review history for step 3 is in `reviews/step3-rounds.md`.
 
 Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the boundary-strength rules agree with the
 encoder's log and the codec's own rules. Motion, per-block QP and prediction-unit boundary strength are not verified.
