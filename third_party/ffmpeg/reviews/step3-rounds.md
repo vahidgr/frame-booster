@@ -35,4 +35,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 9: NOT ALIGNED. The probe path was wrong from verification/ (now ../probe/); the encoder-log description said it
   holds only frame type, POC and QP (it is per frame, with bits, scene cut and CU-size shares; corrected); the untested list
   differed between documents (now identical in all four); a path in this file was repo-relative (now ../).
-- Round 10: pending.
+- Round 10: NOT ALIGNED. The fingerprint had no command in the results file (now given: `shasum -a 256 frame_*.bin | shasum
+  -a 256` in the dump directory); the README said "prediction-unit strength" where the other documents say "prediction-unit
+  boundary strength" (corrected); a bare script name here was not a resolvable path (now `../verification/verify_payload.py`).
+- Round 11: pending.
