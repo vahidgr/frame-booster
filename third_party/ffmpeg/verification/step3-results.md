@@ -7,8 +7,7 @@ index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
 HEVC data against the encoder's own log (QP) and against the codec's rules, as implemented in the script (structure,
-boundary strength, intra rule). The second is not an independent measurement of the codec: the rules are the spec's, as written
-in the script.
+boundary strength, intra rule). The rules are not an independent measurement of the codec: they are the spec's rules, as written in the script.
 
 ## Results
 
@@ -76,4 +75,6 @@ are tested on the 8-sample grid only, and the intra rule only on transform edges
 checks I-frames only, not that intra blocks occur exactly in intra frames.
 
 The encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values.
-Frame types enter the check only through the I-frame test. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+Frame types enter the check only through the I-frame test.
+
+Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
