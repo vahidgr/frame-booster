@@ -4,11 +4,9 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Status: step 2 implemented and verified on the test file (single-threaded). Round 4 found a blocker (fixed in 0007);
-round 5 found that new work ran with the export off (fixed in 0008), and the probe's no-progress guard was disabled after
-an error (fixed in the probe, which is not a patch). Round 6 found that 0008 had captured build outputs (fixed: 0008 now holds only the three source
-files) and a double count in the probe (fixed in the probe, which is not a patch). Round 7 found the double count still
-present after a stuck send; fixed in the probe. Round 9 pending. Steps 3 and 4 are open.
+Status: step 2 implemented and verified on the test file (single-threaded). Review history below: rounds 1 to 8 were
+each NOT ALIGNED and their findings were fixed; round 9 found the code aligned and the status line out of date (now
+corrected); round 10 pending. Probe fixes live in the probe, which is not a patch. Steps 3 and 4 are open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -80,7 +78,8 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
   retry loop got a progress guard and no longer counts a clean frame limit as an error.
 - Round 5: NOT ALIGNED. The probe's no-progress guard was disabled once an error had occurred, and one error could be
   counted twice (fixed in the probe). New work ran with the export off (TU marker, reset, output deferral); fixed in
-  `0008`. Export-off decoding now matches the unpatched decoder: 240 of 240 frames, single-threaded and frame-threaded.
+  `0008`. Export-off decoding: 240 of 240 frames, single-threaded and frame-threaded, as the unpatched decoder. The new code paths
+  (marker, reset, deferral) do not run; one allocation of the TU array still happens (for the export path, unconditionally).
 - Round 6: NOT ALIGNED. Patch 0008 had captured 237 build outputs (objects, the library, generated headers); its source
   change is three files. Regenerated: every patch now holds source files only, and the series applies to a fresh tarball.
   The probe counted a stuck decoder's error twice; fixed.
@@ -88,7 +87,9 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
   decoder is counted only if the drain did not count it). The README wrongly attributed the probe fix to 0008; corrected.
 - Round 8: NOT ALIGNED. The README status line still attributed the probe fix to 0008 (corrected). The probe also ran
   its final flush after a stuck decoder (fixed: no flush after an abort).
-- Round 9: pending.
+- Round 9: NOT ALIGNED on the status line only: the code was found aligned. Status corrected; the export-off
+  statement is now precise (one unconditional allocation).
+- Round 10: pending.
 
 ## Licence
 
