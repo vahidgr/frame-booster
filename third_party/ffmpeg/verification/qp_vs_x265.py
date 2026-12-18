@@ -1,5 +1,5 @@
 """QP check: payload frame QP (mean over min coding blocks) against the x265 per-frame QP log, matched by picture order.
-usage: qp_vs_x265.py X265_CSV PROBE_CSV   (PROBE_CSV from probe/hevc_coding_probe.c, columns: index, qp_mean)"""
+usage: qp_vs_x265.py X265_CSV PROBE_CSV   (PROBE_CSV from ../probe/hevc_coding_probe.c, columns: index, qp_mean)"""
 import csv, statistics as st, sys
 x = {}
 for r in csv.reader(open(sys.argv[1])):

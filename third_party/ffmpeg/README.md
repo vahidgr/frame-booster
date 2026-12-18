@@ -4,9 +4,9 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 verified on a
+Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 checked on a
 4 s x265 clip. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
-The review history is in `reviews/step3-rounds.md` (rounds 1 to 15 NOT ALIGNED, round 16 pending). Step 4 is open.
+The review history is in `reviews/step3-rounds.md` (rounds 1 to 16 NOT ALIGNED, round 17 pending). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -57,7 +57,7 @@ Payload layout: `libavutil/hevc_coding_info.h`. Accessors are provided. Per fram
 
 - **Public type, not AVVideoEncParams.** The roadmap names `AV_FRAME_DATA_VIDEO_ENC_PARAMS`. That type holds one QP
   delta per block and has no field for skip flags, boundary strengths, transform sizes or motion. A new type is
-  needed. Recorded here and in quality-enhancement/ROADMAPS.md section 2.
+  needed. Recorded here and in ../../quality-enhancement/ROADMAPS.md section 2.
 - **Motion in the payload, not `AV_FRAME_DATA_MOTION_VECTORS`.** That public type needs a reference sign (past or
   future), which the HEVC decoder does not give per vector. The payload stores the list references and reference
   indices as decoded.
@@ -113,5 +113,5 @@ for distribution is needed before the app ships a patched library.
 
 ## Not in scope here
 
-- Changing the SDK in `sdk/` or the app.
+- Changing the SDK (`sdk/` at the repository root) or the app.
 - CABAC-level changes beyond the QP table already in the payload.

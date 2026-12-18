@@ -1,7 +1,7 @@
 # Step 3 verification: is the HEVC payload what it claims to be?
 
 Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with the `csv` log option; the command is
-`ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE), and POC 23 and POC 84 (i-SLICE; the x265 log marks
+`ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE), POC 23 and POC 84 (i-SLICE; the x265 log marks
 these two as scene cuts, scenecut=1). The payload was dumped with `../probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
 index = POC for this clip).
 

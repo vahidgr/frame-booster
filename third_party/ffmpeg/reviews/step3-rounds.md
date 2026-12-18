@@ -51,5 +51,8 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   three sentences were awkward (rewritten); the README's sdk/ path is now marked as the repository root.
 - Round 15: NOT ALIGNED. The intra rule and the edge percentages were described without saying they are measured on the
   8-sample grid (now stated); the POC list was ambiguous (now explicit); the prediction-unit paragraph repeated itself
-  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (now quality-enhancement/ROADMAPS.md).
-- Round 16: pending.
+  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (now ../../quality-enhancement/ROADMAPS.md).
+- Round 16: NOT ALIGNED. Two script comments cited probe/ from verification/ (now ../probe/); the README's ROADMAPS path
+  and this file's copy were not resolvable (now ../../quality-enhancement/ROADMAPS.md); a stray "and" in the results (fixed);
+  "Step 3 verified" overstated a step with open items (now "checked"); the README's SDK line is now marked as the repository root.
+- Round 17: pending.
