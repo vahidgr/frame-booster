@@ -3,7 +3,7 @@
 Each round is a Haiku review, read-only, against the README step 3 plan and the verification files.
 
 - Round 1: NOT ALIGNED. The script silently skipped misaligned blocks and tested vertical edges only; claims were stronger
-  than the code (whole-block, independent references, pixel steps). Fixed by rewriting `verify_payload.py` to count every
+  than the code (whole-block, independent references, pixel steps). Fixed by rewriting `../verification/verify_payload.py` to count every
   violation in both directions.
 - Round 2: NOT ALIGNED. The size-6 claim ("only skipped CUs") was false (inter CUs without a transform tree also store
   the CU size); the minimum CB size was assumed, not asserted; the I-frame count was wrong (two scene cuts). Fixed: claims

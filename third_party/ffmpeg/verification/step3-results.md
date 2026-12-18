@@ -48,7 +48,8 @@ library (`/private/tmp/claude-501/work/ffmpeg/install`, not in the repository):
                                                           `single` is required: frame threads are refused by the patch)
     check:     verify_payload.py DUMP_DIR x265.csv                   (output: verify_output.txt)
 
-The dump set's fingerprint (SHA-256 of the sorted per-file SHA-256 values) is `ad9eafa58623a825ef0be00ffd8ea14016e4009269a9690152a4d29b74080925`.
+The dump set's fingerprint is computed in the dump directory with `shasum -a 256 frame_*.bin | shasum -a 256`
+(the 96 files in name order; the dumps total 82 MB, `du -sh`). Its value is `ad9eafa58623a825ef0be00ffd8ea14016e4009269a9690152a4d29b74080925`.
 
 ## Not verified
 
