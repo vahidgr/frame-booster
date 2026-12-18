@@ -2,7 +2,8 @@
  * hevc_coding_probe: decode a video with the patched libavcodec and summarise the HEVC coding info per frame
  * (AV_FRAME_DATA_HEVC_CODING_INFO). Research tool for third_party/ffmpeg steps 2 and 3.
  *
- * usage: hevc_coding_probe INPUT [MAX_FRAMES] [frame]   ("frame": frame threading; see the README)
+ * usage: hevc_coding_probe INPUT [MAX_FRAMES] [frame|single] [DUMP_DIR]
+ *   DUMP_DIR: write each frame's payload to DUMP_DIR/frame_NNNNN.bin (output order)
  * output: CSV, one line per output frame:
  *   index,type,qp_mean,qp_min,qp_max,skip_frac,bs_ver_frac,bs_hor_frac,tu_mean_log2,intra_pu_frac
  * exit status: 0 only if every frame carried a well-formed payload and no decode error occurred.
@@ -17,6 +18,22 @@
 
 
 /* Returns 1 when the frame had a well-formed payload that was printed, 0 when it had none, -1 when malformed. */
+static const char *dump_dir = NULL;
+
+static void dump_payload(const AVFrameSideData *sd, int index)
+{
+    char path[1024];
+    FILE *fp;
+    if (!dump_dir)
+        return;
+    snprintf(path, sizeof(path), "%s/frame_%05d.bin", dump_dir, index);
+    fp = fopen(path, "wb");
+    if (!fp)
+        return;
+    fwrite(sd->data, 1, sd->size, fp);
+    fclose(fp);
+}
+
 static int summarise(const AVFrame *f, int index)
 {
     const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_HEVC_CODING_INFO);
@@ -63,6 +80,7 @@ static int summarise(const AVFrame *f, int index)
     }
     for (i = 0; i < n_pu; i++)
         nintra += mv[i].pred_flag == 0 ? 1 : 0;
+    dump_payload(sd, index);
     printf("%d,%c,%.2f,%d,%d,%.4f,%.4f,%.4f,%.3f,%.4f\n", index,
            av_get_picture_type_char(f->pict_type), qsum / n_cb, qmin, qmax,
            (double)nskip / n_cb, (double)nv / n_bs, (double)nh / n_bs, tusum / n_bs, (double)nintra / n_pu);
@@ -106,6 +124,8 @@ int main(int argc, char **argv)
         return 2;
     if (argc > 2)
         max_frames = atoi(argv[2]);
+    if (argc > 4)
+        dump_dir = argv[4];
     if (avformat_open_input(&fmt, argv[1], NULL, NULL) < 0 || avformat_find_stream_info(fmt, NULL) < 0)
         goto end;
     vs = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
