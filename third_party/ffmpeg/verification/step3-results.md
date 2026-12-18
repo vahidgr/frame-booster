@@ -14,9 +14,9 @@ boundary strength, intra rule). The rules are not an independent measurement of 
 QP, against the encoder's per-frame QP log (`qp_vs_x265.py`, inputs in `data/`, output in `verify_qp_output.txt`):
 96 frames, mean difference 0.06, stdev 0.05, correlation 1.0000.
 
-Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exit status 0):
+Structure and rules (`verify_payload.py`; the output is `verify_output.txt`; each check prints PASS or FAIL):
 - Transform and CU sizes are log2 2..6: 0 violations. The script does not identify the CU type beyond the skip flag. Of
-  2,802,688 units with size 6, 2,736,384 are on skipped minimum CBs. The rest are on non-skipped CUs, which the payload
+  2,802,688 units with size 6, 2,736,384 are on skipped minimum CBs. The rest are on min CBs that are not skipped, which the payload
   does not describe further.
 - Each of the 5,529,600 units lies in the aligned square of its size that contains it. That square is inside the picture
   and has one size across it: 0 violations.
@@ -36,7 +36,8 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exi
 ## Reproducing the results
 
 The QP check is reproducible from committed files: `qp_vs_x265.py data/x265_720_4s.csv data/probe_720_4s.csv` prints
-`verify_qp_output.txt`.
+`verify_qp_output.txt`. The probe CSV is the probe's own output, `hevc_coding_probe x265_720.mkv 96 single > probe_720_4s.csv`
+(the script exits with an error if any probe frame has no x265 line).
 
 The structural check reads the payload dumps, which are not committed (82 MB). They are regenerated with the patched
 library (`/private/tmp/claude-501/work/ffmpeg/install`, not in the repository):

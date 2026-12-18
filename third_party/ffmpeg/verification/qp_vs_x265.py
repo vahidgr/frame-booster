@@ -9,7 +9,10 @@ for r in csv.reader(open(sys.argv[1])):
         x[int(r[3])] = float(r[4])
     except (ValueError, IndexError):
         continue
-pairs = [(x[int(r["index"])], float(r["qp_mean"])) for r in csv.DictReader(open(sys.argv[2])) if int(r["index"]) in x]
+rows = list(csv.DictReader(open(sys.argv[2])))
+pairs = [(x[int(r["index"])], float(r["qp_mean"])) for r in rows if int(r["index"]) in x]
+if len(pairs) != len(rows):
+    sys.exit("error: %d probe frames have no x265 log line" % (len(rows) - len(pairs)))
 d = [b - a for a, b in pairs]
 xs, ys = [a for a, _ in pairs], [b for _, b in pairs]
 mx, my = st.mean(xs), st.mean(ys)

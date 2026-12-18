@@ -6,7 +6,7 @@ and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 checked on a
 4 s x265 clip. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
-The review history is in `reviews/step3-rounds.md` (rounds 1 to 19 NOT ALIGNED, round 20 pending). Step 4 is open.
+The review history is in `reviews/step3-rounds.md` (rounds 1 to 20 NOT ALIGNED, round 21 pending). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -102,9 +102,9 @@ FFmpeg is LGPL 2.1 or later. The patched library is built with `--enable-shared`
 A distributed build must publish the modified source and keep the notices, and users must be able to relink. Approval
 for distribution is needed before the app ships a patched library.
 
-## Plan (remaining)
+## Plan
 
-3. Verify the HEVC payload (done on a 4 s x265 clip; see `verification/step3-results.md`). Tested: QP against the
+3. Verify the HEVC payload (checked on a 4 s x265 clip; see `verification/step3-results.md`). Tested: QP against the
    encoder's log; transform layout and skip flags; boundary strength and the intra rule, on the 8-sample grid only, as implemented in
    the script. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
    The H.264 route in the earlier plan cannot run: the patch is HEVC-only. Motion needs the reference POC in the payload.

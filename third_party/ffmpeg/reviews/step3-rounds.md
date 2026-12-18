@@ -66,4 +66,8 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 19: NOT ALIGNED. My round 18 search-and-replace changed the wording of the earlier round 15, 16 and 17 records, which
   must say what was true when each round ran; they are restored. Round 18 claimed the script comment was fixed, but the edit
   was a no-op; the comments now match the code (8-sample grid; the skipped-CB comment states what is tested).
-- Round 20: pending.
+- Round 20: NOT ALIGNED. The README's step 3 sat under "Plan (remaining)" while marked done (heading now "Plan", step
+  checked); the results said "exit status 0", which the output file does not record (removed); "non-skipped CUs" was
+  a per-CU claim for a per-min-CB flag (now min CBs that are not skipped); the probe CSV had no generating command (added);
+  the QP script dropped unmatched frames silently (now an error).
+- Round 21: pending.
