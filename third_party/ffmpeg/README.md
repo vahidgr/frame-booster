@@ -1,12 +1,12 @@
 # Decoder metadata patch for libavcodec (HEVC)
 
-Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadmaps need (ROADMAPS.md section 2):
+Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadmaps need (../../quality-enhancement/ROADMAPS.md section 2):
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 checked on a
 4 s x265 clip. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
-The review history is in `reviews/step3-rounds.md` (rounds 1 to 16 NOT ALIGNED, round 17 pending). Step 4 is open.
+The review history is in `reviews/step3-rounds.md` (rounds 1 to 17 NOT ALIGNED, round 18 pending). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -15,7 +15,7 @@ result matches the built tree.
 
 1. `0001` export QP, skip flags and boundary strengths as `AV_FRAME_DATA_HEVC_CODING_INFO`, gated by
    `AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS`.
-2. `0002` install the public header `libavutil/hevc_coding_info.h`.
+2. `0002` install the public header `libavutil/hevc_coding_info.h` (the header itself is added by `0001`).
 3. `0003` do not queue the frame still being decoded for output. Without this, the output queue copies a frame before
    its frame-end has attached the data. (Its frame-thread condition is corrected by `0004`.)
 4. `0004` round 1 fixes: motion field and transform-size plane, robust flag clear on every exit path, a formatting
@@ -29,7 +29,7 @@ result matches the built tree.
 9. `0009` round 10 fix: the TU array is allocated lazily, in `hevc_frame_start`, only when the export is requested. Export-off
    decoding has no new allocation.
 
-Payload layout: `libavutil/hevc_coding_info.h`. Accessors are provided. Per frame, in this order:
+Payload layout (the header is `libavutil/hevc_coding_info.h`, added by `0001`). Accessors are provided. Per frame, in this order:
 - header: log2 min CB, min CB grid, 4x4 grid, minimum PU grid (7 `int32`, 28 bytes);
 - `mv[min_pu]`, one `AVHEVCPUMotion` per 4x4 prediction block (mv[4] int16, ref_idx[2] int8, pred_flag int8;
   12 bytes with padding). Stride 12 bytes: consumers must use the struct, not 11;
@@ -105,9 +105,9 @@ for distribution is needed before the app ships a patched library.
 ## Plan (remaining)
 
 3. Verify the HEVC payload (done on a 4 s x265 clip; see `verification/step3-results.md`). Tested: QP against the
-   encoder's log; transform layout, skip flags, intra flags and the boundary-strength rules, as implemented in the script.
-   Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength. The H.264 route in
-   the earlier plan cannot run: the patch is HEVC-only. Motion needs the reference POC in the payload.
+   encoder's log; transform layout and skip flags; intra flags, and boundary strength and the intra rule on the 8-sample
+   grid only, as implemented in the script. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+   The H.264 route in the earlier plan cannot run: the patch is HEVC-only. Motion needs the reference POC in the payload.
 4. Integrate with the probe tool and hand the data to Roadmap 1 (de-terracing) and Roadmap 2 (shrinkage). The SDK (the `sdk/` directory at the
    repository root) and the app stay unchanged.
 

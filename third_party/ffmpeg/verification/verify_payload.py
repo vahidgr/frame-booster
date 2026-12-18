@@ -3,7 +3,7 @@
 usage: verify_payload.py DUMP_DIR X265_CSV [W H]
   DUMP_DIR: frame_NNNNN.bin files from ../probe/hevc_coding_probe.c (output order, index = POC for this clip)
   X265_CSV: x265 --csv log (frame types and QP, by POC)
-Payload layout (libavutil/hevc_coding_info.h): header 7 x int32; mv 12 B per 4x4 PU (pred_flag at byte 10); qp int8
+Payload layout (header libavutil/hevc_coding_info.h, added by patch 0001): header 7 x int32; mv 12 B per 4x4 PU (pred_flag at byte 10); qp int8
 per min CB; skip uint8 per min CB; bs_ver, bs_hor, tu_log2 uint8 per 4x4 luma unit on a (w>>2)+1 grid.
 Exits non-zero if any check fails."""
 import csv, glob, struct, sys

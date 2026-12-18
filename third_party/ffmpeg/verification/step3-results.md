@@ -7,7 +7,7 @@ index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
 HEVC data against the encoder's own log (QP) and against the codec's rules, as implemented in the script (structure,
-boundary strength, intra rule). The second is not an independent measurement of the codec: it is the spec rule as written
+boundary strength, intra rule). The second is not an independent measurement of the codec: the rules are the spec's, as written
 in the script.
 
 ## Results
@@ -65,7 +65,7 @@ Not verified: motion vectors against the pixels; per-block QP; the inter zero-st
 The first version was NOT ALIGNED on review: it silently skipped misaligned blocks, tested vertical edges only, and overstated
 claims. Rounds 2 and 3 found further overstatements: the explanation of size 6, the pixel-step claim, the prediction-unit
 edges and the silently skipped edge blocks. The script now counts every violation in both directions, asserts the minimum CB size, and
-reports the cases it cannot classify. Two false alarms in the checks themselves were found and fixed: a unit tested as if it
+counts any value it cannot classify as a violation. Two false alarms in the checks themselves were found and fixed: a unit tested as if it
 were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 64.
 
 Review history for step 3 is in `../reviews/step3-rounds.md`.

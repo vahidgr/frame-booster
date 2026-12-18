@@ -55,4 +55,8 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 16: NOT ALIGNED. Two script comments cited probe/ from verification/ (now ../probe/); the README's ROADMAPS path
   and this file's copy were not resolvable (now ../../quality-enhancement/ROADMAPS.md); a stray "and" in the results (fixed);
   "Step 3 verified" overstated a step with open items (now "checked"); the README's SDK line is now marked as the repository root.
-- Round 17: pending.
+- Round 17: NOT ALIGNED. The README's step 3 text said boundary-strength rules were tested without the 8-sample-grid
+  limit (now stated); a bare ROADMAPS.md path (now ../../); the header path was an FFmpeg source-tree path (now "added by
+  patch 0001"); "the second" had no clear referent (reworded); "reports the cases it cannot classify" was wrong (the script
+  counts them as violations; corrected).
+- Round 18: pending.
