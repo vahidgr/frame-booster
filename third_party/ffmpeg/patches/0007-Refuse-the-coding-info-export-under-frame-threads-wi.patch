@@ -1,7 +1,7 @@
 From d5e95ab5cc30783073e3be54b1a54165705d84bf Mon Sep 17 00:00:00 2001
 From: dev <dev@local>
 Date: Fri, 18 Dec 2026 22:48:18 +0100
-Subject: [PATCH 7/7] Refuse the coding-info export under frame threads with an
+Subject: [PATCH 7/8] Refuse the coding-info export under frame threads with an
  explicit error
 
 ---

@@ -4,13 +4,13 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Status: step 2 implemented and verified on the test file (single-threaded). Review round 4 found a blocker, which
-is now fixed in patch 0007 (frame threads are refused with an error). Review round 5 pending. Steps 3 (verification
-on the H.264 reference) and 4 (integration) are open.
+Status: step 2 implemented and verified on the test file (single-threaded). Round 4 found a blocker (fixed in 0007);
+round 5 found that new work ran with the export off, and the probe's no-progress guard was disabled after an error
+(both fixed in 0008). Round 6 pending. Steps 3 and 4 are open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
-Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all seven apply cleanly to the 9.0.2 tarball and the
+Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all eight apply cleanly to the 9.0.2 tarball and the
 result matches the built tree.
 
 1. `0001` export QP, skip flags and boundary strengths as `AV_FRAME_DATA_HEVC_CODING_INFO`, gated by
@@ -25,6 +25,8 @@ result matches the built tree.
 6. `0006` round 3 fix: the PCM path passes a writable layer context to the TU marker.
 7. `0007` round 4 blocker: the export under frame threads is refused at decoder setup with an error, instead of
    returning frames without the payload.
+8. `0008` round 5 fix: the TU marker, its per-frame reset and the output deferral run only when the export is requested,
+   so an export-off decode is the unpatched decode.
 
 Payload layout: `libavutil/hevc_coding_info.h`. Accessors are provided. Per frame, in this order:
 - header: log2 min CB, min CB grid, 4x4 grid, minimum PU grid (7 `int32`, 28 bytes);
@@ -45,7 +47,7 @@ Payload layout: `libavutil/hevc_coding_info.h`. Accessors are provided. Per fram
   to the unpatched decoder (first 60 frames).
 - Deblocking disabled (x265 `no-deblock=1`, 48 frames): boundary strengths all zero; transform-size plane written
   (mean log2 5.3).
-- Frame threads: unpatched decoder and the patched decoder without the export: 240 of 240 frames. With the export: the
+- Frame threads and export-off decoding: unpatched and patched both give 240 of 240 frames (single-threaded and frame-threaded). With the export: the
   decoder setup fails with an error (`patch 0007`), the probe exits 1, and nothing is returned silently.
 - The series applies cleanly to a fresh FFmpeg 9.0.2 tarball, and the sources match the built tree.
 
@@ -74,7 +76,10 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
 - Round 4: NOT ALIGNED. Blocker: under frame threads the decoder returned frames with no payload and no error (65 to 73
   of 240 frames, varying between runs). Fixed in `0007`: the export under frame threads is refused at setup. The probe's
   retry loop got a progress guard and no longer counts a clean frame limit as an error.
-- Round 5: pending.
+- Round 5: NOT ALIGNED. The probe's no-progress guard was disabled once an error had occurred, and one error could be
+  counted twice (fixed in the probe). New work ran with the export off (TU marker, reset, output deferral); fixed in
+  `0008`. Export-off decoding now matches the unpatched decoder: 240 of 240 frames, single-threaded and frame-threaded.
+- Round 6: pending.
 
 ## Licence
 

@@ -37,7 +37,7 @@ libavcodec's HEVC decoder already holds the needed data internally but does not 
 - `ref->tab_mvf`: motion vectors.
 - `vertical_bs` / `horizontal_bs`: deblocking boundary strengths (TU and PU edges on the 8 px grid).
 
-Export them as `AV_FRAME_DATA_VIDEO_ENC_PARAMS` (as H.264 already does), plus one extra plane for log2 TU size.
+Export them as `AV_FRAME_DATA_HEVC_CODING_INFO` (see the implementation note above; the roadmap originally named `AV_FRAME_DATA_VIDEO_ENC_PARAMS`) (as H.264 already does), plus one extra plane for log2 TU size.
 Without the patch: `slice_qp_delta` is Exp-Golomb coded in the slice header and can be parsed without CABAC;
 per-CU adaptive-quantisation deltas are CABAC coded and need the patch.
 

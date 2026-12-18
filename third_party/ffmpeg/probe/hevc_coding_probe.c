@@ -134,18 +134,23 @@ int main(int argc, char **argv)
     while (index < max_frames && av_read_frame(fmt, pkt) >= 0) {
         if (pkt->stream_index == vs) {
             int r = avcodec_send_packet(ctx, pkt);
+            int stuck = 0;
             while (r == AVERROR(EAGAIN) && index < max_frames) {   /* output full: drain, resend the packet */
                 int before = index;
                 DRAIN();
-                if (index == before && errors == 0) {   /* no progress: the decoder is stuck */
-                    fprintf(stderr, "no progress while resending a packet\n");
-                    errors++;
+                if (index == before) {                              /* nothing drained: the decoder is stuck */
+                    stuck = 1;
                     break;
                 }
                 r = avcodec_send_packet(ctx, pkt);
             }
-            if (r == AVERROR(EAGAIN) && index >= max_frames)
-                break;                                  /* the frame limit was reached: a clean stop */
+            if (stuck) {
+                fprintf(stderr, "no progress while resending a packet\n");
+                errors++;
+                break;
+            }
+            if (r == AVERROR(EAGAIN))                               /* the frame limit was reached: clean stop */
+                break;
             if (r < 0)
                 errors++;
             DRAIN();
