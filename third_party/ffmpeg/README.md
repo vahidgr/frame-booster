@@ -5,10 +5,10 @@ QP per block, skip flags, deblocking boundary strengths, transform sizes and mot
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded). Round 4 found a blocker (fixed in 0007);
-round 5 found that new work ran with the export off, and the probe's no-progress guard was disabled after an error
-(both fixed in 0008). Round 6 found that 0008 had captured build outputs (fixed: 0008 now holds only the three source
+round 5 found that new work ran with the export off (fixed in 0008), and the probe's no-progress guard was disabled after
+an error (fixed in the probe, which is not a patch). Round 6 found that 0008 had captured build outputs (fixed: 0008 now holds only the three source
 files) and a double count in the probe (fixed in the probe, which is not a patch). Round 7 found the double count still
-present after a stuck send; fixed in the probe. Round 8 pending. Steps 3 and 4 are open.
+present after a stuck send; fixed in the probe. Round 9 pending. Steps 3 and 4 are open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -86,7 +86,9 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
   The probe counted a stuck decoder's error twice; fixed.
 - Round 7: NOT ALIGNED. The probe still counted a receive error twice when a stuck send followed it (fixed: a stuck
   decoder is counted only if the drain did not count it). The README wrongly attributed the probe fix to 0008; corrected.
-- Round 8: pending.
+- Round 8: NOT ALIGNED. The README status line still attributed the probe fix to 0008 (corrected). The probe also ran
+  its final flush after a stuck decoder (fixed: no flush after an abort).
+- Round 9: pending.
 
 ## Licence
 

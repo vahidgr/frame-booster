@@ -97,7 +97,7 @@ int main(int argc, char **argv)
     AVCodecContext *ctx = NULL;
     AVPacket *pkt = NULL;
     AVFrame *frame = NULL;
-    int vs, index = 0, with_info = 0, max_frames = 1000000, malformed = 0, errors = 0;
+    int vs, index = 0, with_info = 0, max_frames = 1000000, malformed = 0, errors = 0, aborted = 0;
     int frame_threads = argc > 3 && strcmp(argv[3], "frame") == 0;
     const AVCodec *codec;
     int ret = 1;
@@ -148,8 +148,10 @@ int main(int argc, char **argv)
                 }
                 r = avcodec_send_packet(ctx, pkt);
             }
-            if (stuck)
+            if (stuck) {
+                aborted = 1;                                        /* no flush after a stuck decoder */
                 break;
+            }
             if (r == AVERROR(EAGAIN))                               /* the frame limit was reached: clean stop */
                 break;
             if (r < 0)
@@ -158,9 +160,11 @@ int main(int argc, char **argv)
         }
         av_packet_unref(pkt);
     }
-    if (index < max_frames && avcodec_send_packet(ctx, NULL) < 0)
-        errors++;
-    DRAIN();
+    if (!aborted) {
+        if (index < max_frames && avcodec_send_packet(ctx, NULL) < 0)
+            errors++;
+        DRAIN();
+    }
     fprintf(stderr, "frames=%d with_coding_info=%d malformed=%d decode_errors=%d threads=%s\n", index, with_info,
             malformed, errors, frame_threads ? "frame" : "single");
     ret = (index > 0 && with_info == index && malformed == 0 && errors == 0) ? 0 : 1;
