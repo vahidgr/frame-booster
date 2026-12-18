@@ -1,0 +1,7 @@
+# Warning lines of build20.log (a full rebuild of every HEVC object, 12 files, at commit 76681a7): the build's own output, unedited.
+# Compiler warnings in HEVC code: none. The four lines are linker notices.
+$ grep -n warning build20.log
+15:ld: warning: -single_module is obsolete
+17:ld: warning: -single_module is obsolete
+19:ld: warning: -single_module is obsolete
+21:ld: warning: -single_module is obsolete

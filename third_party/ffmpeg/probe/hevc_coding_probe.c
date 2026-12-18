@@ -17,7 +17,6 @@
 #include <libavutil/hevc_coding_info.h>
 
 
-/* Returns 1 when the frame had a well-formed payload that was printed, 0 when it had none, -1 when malformed. */
 static const char *dump_dir = NULL;
 
 static void dump_payload(const AVFrameSideData *sd, int index)
@@ -28,12 +27,17 @@ static void dump_payload(const AVFrameSideData *sd, int index)
         return;
     snprintf(path, sizeof(path), "%s/frame_%05d.bin", dump_dir, index);
     fp = fopen(path, "wb");
-    if (!fp)
-        return;
-    fwrite(sd->data, 1, sd->size, fp);
-    fclose(fp);
+    if (!fp) {
+        fprintf(stderr, "cannot write %s (does the dump directory exist?)\n", path);
+        exit(2);
+    }
+    if (fwrite(sd->data, 1, sd->size, fp) != sd->size || fclose(fp) != 0) {
+        fprintf(stderr, "write failed for %s\n", path);
+        exit(2);
+    }
 }
 
+/* Returns 1 when the frame had a well-formed payload that was printed, 0 when it had none, -1 when malformed. */
 static int summarise(const AVFrame *f, int index)
 {
     const AVFrameSideData *sd = av_frame_get_side_data(f, AV_FRAME_DATA_HEVC_CODING_INFO);

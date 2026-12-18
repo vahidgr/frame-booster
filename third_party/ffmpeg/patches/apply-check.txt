@@ -1,0 +1,28 @@
+Patched tree commit that the series was generated from: 76681a7 (scratch repository, FFmpeg 9.0.2 baseline ae2bc3f).
+$ tar -xJf ffmpeg-9.0.2.tar.xz; git init; git add -A; git commit -m baseline   (fresh repository)
+$ git am /Users/air/frame-booster/third_party/ffmpeg/patches/*.patch   (in name order)
+Applying: HEVC: export QP, skip flags and deblocking boundary strengths as frame side data
+Applying: Install the HEVC coding-info header
+Applying: HEVC: queue output only after the frame-end, so the coding info is attached to every frame
+Applying: Review fixes: motion field and TU plane in the payload, robust flag clear, frame-thread safe deferral
+Applying: Review round 2 fixes: payload order, TU plane independent of deblocking, const-correct call chain, allocation size
+Applying: PCM path: writable layer context for the TU marker
+Applying: Refuse the coding-info export under frame threads with an explicit error
+Applying: Export-off behaviour unchanged: TU marker, its reset and the output deferral run only when the export is requested
+Applying: Allocate the TU array only when the coding-info export is requested
+Applying: Export the reference POC of each motion record; const fixes; export refused under slice threads
+git am exit 0
+$ git log --oneline
+d0c7956 Export the reference POC of each motion record; const fixes; export refused under slice threads
+ce15706 Allocate the TU array only when the coding-info export is requested
+5c58c8f Export-off behaviour unchanged: TU marker, its reset and the output deferral run only when the export is requested
+b02bfed Refuse the coding-info export under frame threads with an explicit error
+f0adbed PCM path: writable layer context for the TU marker
+168c14a Review round 2 fixes: payload order, TU plane independent of deblocking, const-correct call chain, allocation size
+39398dc Review fixes: motion field and TU plane in the payload, robust flag clear, frame-thread safe deferral
+f46d581 HEVC: queue output only after the frame-end, so the coding info is attached to every frame
+ab4b732 Install the HEVC coding-info header
+86d0a54 HEVC: export QP, skip flags and deblocking boundary strengths as frame side data
+c22dc81 baseline
+$ git log --oneline | wc -l
+      11

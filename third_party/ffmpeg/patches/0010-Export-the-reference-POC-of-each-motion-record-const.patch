@@ -1,0 +1,137 @@
+From 76681a7cb18185726d2489de5c5ddd2a45216702 Mon Sep 17 00:00:00 2001
+From: Vahid Ghanbarpour <vahidgr@yahoo.com>
+Date: Sat, 19 Dec 2026 00:13:53 +0100
+Subject: [PATCH 10/10] Export the reference POC of each motion record; const
+ fixes; export refused under slice threads
+
+AVHEVCPUMotion gains ref_poc[2]: the POC of the picture each used reference list index refers to, looked up
+from the slice's reference picture list at the block position. AV_HEVC_CODING_INFO_NO_REF for unused lists.
+Record size 12 -> 20 bytes.
+
+Compiler warnings from the step 2 series removed: hls_decode_entry and hls_decode_entry_wpp passed a const layer
+context to the TU marker. The WPP call keeps a cast: the export is refused under slice threads, so the marker does
+not write on that path.
+
+hevc_decode_init refuses the coding-info export under FF_THREAD_SLICE as well as FF_THREAD_FRAME.
+---
+ libavcodec/hevc/hevcdec.c    | 35 +++++++++++++++++++++++++++++------
+ libavutil/hevc_coding_info.h |  8 +++++++-
+ 2 files changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index 2629266..1e400ac 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -1516,7 +1516,8 @@ static void set_deblocking_bypass(uint8_t *is_pcm, const HEVCSPS *sps,
+             is_pcm[i + j * min_pu_width] = 2;
+ }
+ 
+-/* Record the transform size under a block (research patch). Unconditional: the TU plane must not depend on deblocking. */
++/* Record the transform size under a block (research patch). Written only when the export is requested; the TU plane
++ * does not depend on deblocking. */
+ static void hevc_mark_tu_log2(HEVCLayerContext *l, int x0, int y0, int log2_size)
+ {
+     const int n = 1 << log2_size;
+@@ -2759,7 +2760,7 @@ static void hls_decode_neighbour(HEVCLocalContext *lc,
+ static int hls_decode_entry(HEVCContext *s, GetBitContext *gb)
+ {
+     HEVCLocalContext *const lc = &s->local_ctx[0];
+-    const HEVCLayerContext *const l = &s->layers[s->cur_layer];
++    HEVCLayerContext *const l = &s->layers[s->cur_layer];
+     const HEVCPPS   *const pps = s->pps;
+     const HEVCSPS   *const sps = pps->sps;
+     const uint8_t *slice_data = gb->buffer + s->sh.data_offset;
+@@ -2862,7 +2863,9 @@ static int hls_decode_entry_wpp(AVCodecContext *avctx, void *hevc_lclist,
+         l->deblock[ctb_addr_rs].tc_offset   = s->sh.tc_offset;
+         l->filter_slice_edges[ctb_addr_rs]  = s->sh.slice_loop_filter_across_slices_enabled_flag;
+ 
+-        more_data = hls_coding_quadtree(lc, l, pps, sps, x_ctb, y_ctb, sps->log2_ctb_size, 0);
++        /* The coding-info export is refused under slice threads (hevc_decode_init), so the TU marker never
++         * writes on this path; the cast only satisfies the signature shared with the serial path. */
++        more_data = hls_coding_quadtree(lc, (HEVCLayerContext *)l, pps, sps, x_ctb, y_ctb, sps->log2_ctb_size, 0);
+ 
+         if (more_data < 0) {
+             ret = more_data;
+@@ -3505,6 +3508,22 @@ static int verify_md5(HEVCContext *s, AVFrame *frame)
+     return err;
+     }
+ 
++/* POC of the picture that list[ref_idx] of the slice covering (x, y) refers to; AV_HEVC_CODING_INFO_NO_REF when
++ * the list is not used, the index is out of range, or the slice has no reference list. */
++static int32_t export_ref_poc(const HEVCFrame *out, int x, int y, int list, int ref_idx)
++{
++    const HEVCSPS *sps = out->pps->sps;
++    const int ctb_rs = (y >> sps->log2_ctb_size) * sps->ctb_width + (x >> sps->log2_ctb_size);
++    const RefPicList *rpl;
++
++    if (ref_idx < 0 || ref_idx >= HEVC_MAX_REFS)
++        return AV_HEVC_CODING_INFO_NO_REF;
++    rpl = &out->rpl_tab[out->pps->ctb_addr_rs_to_ts[ctb_rs]]->refPicList[list];
++    if (ref_idx >= rpl->nb_refs)
++        return AV_HEVC_CODING_INFO_NO_REF;
++    return rpl->list[ref_idx];
++}
++
+ /* Copy the decoder's per-frame coding tables into frame side data (research patch, see third_party/ffmpeg). */
+ static int hevc_export_coding_info(const HEVCLayerContext *l, const HEVCFrame *out)
+ {
+@@ -3537,10 +3556,14 @@ static int hevc_export_coding_info(const HEVCLayerContext *l, const HEVCFrame *o
+     for (i = 0; i < n_pu; i++) {
+         const MvField *f = &out->tab_mvf[i];
+         AVHEVCPUMotion *m = &mv[i];
++        int x = (int)(i % sps->min_pu_width) * 4;
++        int y = (int)(i / sps->min_pu_width) * 4;
+         m->mv[0] = f->mv[0].x; m->mv[1] = f->mv[0].y;
+         m->mv[2] = f->mv[1].x; m->mv[3] = f->mv[1].y;
+         m->ref_idx[0] = f->ref_idx[0]; m->ref_idx[1] = f->ref_idx[1];
+         m->pred_flag  = f->pred_flag;
++        m->ref_poc[0] = export_ref_poc(out, x, y, 0, f->pred_flag & 1 ? f->ref_idx[0] : -1);
++        m->ref_poc[1] = export_ref_poc(out, x, y, 1, f->pred_flag & 2 ? f->ref_idx[1] : -1);
+     }
+     return 0;
+ }
+@@ -4248,10 +4271,10 @@ static av_cold int hevc_decode_init(AVCodecContext *avctx)
+     HEVCContext *s = avctx->priv_data;
+     int ret;
+ 
+-    /* Research patch: frame threads would return frames without the coding info (see third_party/ffmpeg). Refuse
+-     * loudly instead of returning incomplete data silently. */
++    /* Research patch: frame or slice threads would return frames without the coding info (see third_party/ffmpeg).
++     * Refuse loudly instead of returning incomplete data silently. */
+     if ((avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) &&
+-        (avctx->active_thread_type & FF_THREAD_FRAME)) {
++        (avctx->active_thread_type & (FF_THREAD_FRAME | FF_THREAD_SLICE))) {
+         av_log(avctx, AV_LOG_ERROR, "HEVC coding info export requires single-threaded decoding (thread_count=1).\n");
+         return AVERROR(EINVAL);
+     }
+diff --git a/libavutil/hevc_coding_info.h b/libavutil/hevc_coding_info.h
+index 870c08c..aef6f58 100644
+--- a/libavutil/hevc_coding_info.h
++++ b/libavutil/hevc_coding_info.h
+@@ -7,7 +7,8 @@
+  * have no field in it.
+  *
+  * Payload layout: the AVHEVCCodingInfo header, then these arrays in this order, no padding:
+- *   AVHEVCPUMotion mv[min_pu_w * min_pu_h]  motion of each minimum prediction block (4x4), raster order
++ *   AVHEVCPUMotion mv[min_pu_w * min_pu_h]  motion of each minimum prediction block (4x4), raster order;
++ *                                           20 bytes each, including the reference POCs
+  *   int8_t  qp[min_cb_w * min_cb_h]         QpY per minimum coding block, index y * min_cb_w + x
+  *   uint8_t skip[min_cb_w * min_cb_h]       cu_skip_flag per minimum coding block, same indexing
+  *   uint8_t bs_ver[bs_w * bs_h]             deblocking boundary strength, vertical edges, 4x4 luma grid,
+@@ -39,8 +40,13 @@ typedef struct AVHEVCPUMotion {
+     int16_t mv[4];
+     int8_t  ref_idx[2];
+     int8_t  pred_flag;     ///< bit 0: list 0 used, bit 1: list 1 used, 0 for intra
++    int32_t ref_poc[2];    ///< POC of the picture ref_idx[list] refers to, in the slice containing the block;
++                           ///< AV_HEVC_CODING_INFO_NO_REF when the list is not used, when pred_flag is 0, or when
++                           ///< ref_idx is outside the slice's reference list. Size: 20 bytes.
+ } AVHEVCPUMotion;
+ 
++#define AV_HEVC_CODING_INFO_NO_REF INT32_MIN
++
+ static inline AVHEVCPUMotion *av_hevc_coding_info_mv(AVHEVCCodingInfo *i)
+ {
+     return (AVHEVCPUMotion *)(i + 1);
+-- 
+2.54.0 (Apple Git-157)
+

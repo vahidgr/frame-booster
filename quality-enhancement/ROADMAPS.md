@@ -30,7 +30,7 @@ Total variation made it worse, because ROF favours piecewise-constant images and
 Implementation note: the implemented export uses a new public side-data type, `AV_FRAME_DATA_HEVC_CODING_INFO`, not
 `AV_FRAME_DATA_VIDEO_ENC_PARAMS`. `AVVideoEncParams` cannot carry skip flags, boundary strengths, transform sizes or
 motion. See `third_party/ffmpeg/README.md`, Decisions. Constraint: the export is supported only for single-threaded
-decoding (frame threads are refused at decoder setup).
+decoding (frame and slice threads are refused at decoder setup).
 
 libavcodec's HEVC decoder already holds the needed data internally but does not export it:
 - `qp_y_tab`: QP per minimum coding block.
