@@ -6,12 +6,14 @@ Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with the
 index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
-HEVC data against two independent references, the encoder's own log and the codec's own rules.
+HEVC data against the encoder's own log (QP) and against the codec's rules, as implemented in the script (structure,
+boundary strength, intra rule). The second is not an independent measurement of the codec: it is the spec rule as written
+in the script.
 
 ## Results
 
-QP, against the encoder's per-frame QP log (`qp_vs_x265.py`): 96 frames, mean difference 0.06, stdev 0.05, correlation
-1.0000.
+QP, against the encoder's per-frame QP log (`qp_vs_x265.py`, inputs in `data/`, output in `verify_qp_output.txt`):
+96 frames, mean difference 0.06, stdev 0.05, correlation 1.0000.
 
 Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exit status 0):
 - Transform and CU sizes are log2 2..6: 0 violations. The script does not identify the CU type beyond the skip flag. Of
