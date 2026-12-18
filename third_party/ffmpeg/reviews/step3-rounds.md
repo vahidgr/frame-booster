@@ -22,7 +22,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   the round 4 entry named the wrong commit for its fixes; and two reviewer scratch files had been written outside the
   repository (removed).
 - Round 6: NOT ALIGNED. The README round count was out of date; the QP inputs were not in the repository (now saved in
-  `verification/data/`, output in `verification/verify_qp_output.txt`); the second reference was described as independent
+  `../verification/data/`, output in `../verification/verify_qp_output.txt`); the second reference was described as independent
   when it is the spec rule as implemented in the script (corrected).
 - Round 7: NOT ALIGNED. The README still said "independent references" (corrected); the verdict lost the "as implemented in
   the script" qualifier (restored); the payload dumps the structural check reads were not in the repository (the
@@ -32,4 +32,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   the skip and intra flags agree with the encoder log, which holds only frame type, POC and QP (wording corrected); the
   review path was wrong; a zero count was presented as the rule not holding (now stated as not exercised); the README's
   untested list omitted the inter zero-strength rule (added).
-- Round 9: pending.
+- Round 9: NOT ALIGNED. The probe path was wrong from verification/ (now ../probe/); the encoder-log description said it
+  holds only frame type, POC and QP (it is per frame, with bits, scene cut and CU-size shares; corrected); the untested list
+  differed between documents (now identical in all four); a path in this file was repo-relative (now ../).
+- Round 10: pending.

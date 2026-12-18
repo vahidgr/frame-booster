@@ -2,7 +2,7 @@
 
 Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with the `csv` log option; the command is
 `ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE) and POC 23 and 84
-(i-SLICE; the x265 log marks them scenecut=1). The payload was dumped with `probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
+(i-SLICE; the x265 log marks them scenecut=1). The payload was dumped with `../probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
 index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
@@ -55,9 +55,8 @@ The dump set's fingerprint (SHA-256 of the sorted per-file SHA-256 values) is `a
 - Motion vectors against the pixels. The payload has no reference POC: `ref_idx` indexes the reference list, not a frame.
   Checking motion needs the reference POC in the payload.
 - Per-block QP. The QP check uses frame means. The x265 log has no per-block values.
+- The inter zero-strength rule (no coefficients and the same motion gives strength 0): coefficients are not in the payload.
 - Prediction-unit boundary strength (see above).
-- Pixel steps across edges. The decoded luma is post-deblocking, so steps are not a clean test of the strength. This was
-  not measured in the verification.
 
 ## How the verification was corrected (from review)
 
@@ -71,5 +70,6 @@ Review history for step 3 is in `../reviews/step3-rounds.md`.
 
 Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges,
 intra rule) agree with the rules as implemented in the script; the intra flags also agree with the encoder's frame types. The
-encoder's log holds only frame type, POC and frame QP, so it checks nothing per block. Motion, per-block QP, the inter
-zero-strength rule and prediction-unit boundary strength are not verified.
+encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values, so
+it checks QP per frame and frame types only. Motion, per-block QP, the inter zero-strength rule and prediction-unit
+boundary strength are not verified.
