@@ -12,3 +12,7 @@ benchmarks/footage/
 benchmarks/.raw/
 benchmarks/.work/
 benchmarks/.cache/
+
+# Local media and research data (never commit)
+quality-enhancement/data/
+quality-enhancement/test-subjects/
