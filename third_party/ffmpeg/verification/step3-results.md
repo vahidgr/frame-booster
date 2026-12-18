@@ -20,12 +20,12 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`; eac
   does not describe further.
 - Each of the 5,529,600 units lies in the aligned square of its size that contains it. That square is inside the picture
   and has one size across it: 0 violations.
-- Skipped minimum CBs: 1,143,545 are checked, and each has a size of at least 8 across the whole CB. No skipped CB on the
-  picture edge is left unchecked.
+- Skipped minimum CBs: 1,143,545 are checked, and each has a size of at least 8 across the whole CB. Zero skipped CBs on
+  the picture edge were left unchecked.
 - Boundary strength > 0 lies only on transform edges, on the 8-sample grid: vertical 301,750 of 301,750; horizontal
   299,038 of 299,038.
-- Transform edges touching an intra block have strength 2 (the spec rule): vertical 77,166 of 77,166; horizontal 76,226 of
-  76,226.
+- On the 8-sample grid, transform edges touching an intra block have strength 2 (the spec rule): vertical 77,166 of
+  77,166; horizontal 76,226 of 76,226.
 - The three I-frames are fully intra: 0 violations.
 - Information: on the 8-sample grid, 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength > 0. The spec gives strength 0 to
   inter edges without coefficients and with the same motion. Coefficients are not in the payload, so that rule is not
@@ -37,8 +37,8 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`; eac
 ## Reproducing the results
 
 The QP check is reproducible from committed files: `qp_vs_x265.py data/x265_720_4s.csv data/probe_720_4s.csv` prints
-`verify_qp_output.txt`. The probe CSV is the probe's own output, `hevc_coding_probe x265_720.mkv 96 single > probe_720_4s.csv`
-(the script exits with an error if any probe frame has no x265 line).
+`verify_qp_output.txt`. The probe CSV is the probe's own output, written with `hevc_coding_probe x265_720.mkv 96 single > probe_720_4s.csv`.
+The QP script exits with an error if any probe frame has no x265 line.
 
 The structural check reads the payload dumps, which are not committed (82 MB). They are regenerated with the patched
 library (`/private/tmp/claude-501/work/ffmpeg/install`, not in the repository):
@@ -63,7 +63,8 @@ Not verified: motion vectors against the pixels; per-block QP; the inter zero-st
 
 ## How the verification was corrected (from review)
 
-The review rounds are recorded in `../reviews/step3-rounds.md`, with each round's outcome. In short: round 1 found that
+The review rounds are recorded in `../reviews/step3-rounds.md`, with each round's outcome; rounds 4 to 22 concern the
+probe, the documents, the script comments and the wording, and are not summarised here. In short: round 1 found that
 misaligned blocks were skipped silently, vertical edges only were checked, and claims went beyond the code. Rounds 2 and
 3 found that the size-6 explanation was wrong, the minimum CB size was assumed rather than asserted, the I-frame count
 was wrong, the prediction-unit edges were not checked, the pixel-step claim had no script behind it, and the README

@@ -105,8 +105,8 @@ for distribution is needed before the app ships a patched library.
 ## Plan
 
 3. Verify the HEVC payload (checked on a 4 s x265 clip; see `verification/step3-results.md`). Tested: QP against the
-   encoder's log; transform layout and skip flags; boundary strength and the intra rule, on the 8-sample grid only, as implemented in
-   the script. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+   encoder's log; transform layout and skip flags; boundary strength, on the 8-sample grid only, and the intra rule, on transform edges of the
+   8-sample grid only, as implemented in the script. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
    The H.264 route in the earlier plan cannot run: the patch is HEVC-only. Motion needs the reference POC in the payload.
 4. Integrate with the probe tool and hand the data to Roadmap 1 (de-terracing) and Roadmap 2 (shrinkage). The SDK (the `sdk/` directory at the
    repository root) and the app stay unchanged.

@@ -57,7 +57,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
         for x in range(nx):
             tot["units"] += 1
             k = int(tu[y, x])
-            if k < 2 or k > 6:                      # 2..5: transform blocks; 6: a 64x64 CU without a transform tree
+            if k < 2 or k > 6:                      # 2..5: transform blocks; 6: a 64x64 CU size record (the script does not check which CUs have no transform tree)
                 tot["bad_k"] += 1
                 continue
             if k == 6:
