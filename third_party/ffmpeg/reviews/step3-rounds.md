@@ -44,4 +44,6 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 12: NOT ALIGNED. The README status line differed in case and punctuation from the canonical untested sentence
   (fixed); the verdict said the intra flags agree with the encoder's frame types, which the script does not check (now
   states what is checked: I-frames fully intra); a README path was repo-relative (now the repository's sdk/).
-- Round 13: pending.
+- Round 13: NOT ALIGNED. A doubled word, a missing sentence break and a missing word in the README; the verdict tied QP
+  to the script's rules (QP is checked against the encoder log; corrected to say so).
+- Round 14: pending.

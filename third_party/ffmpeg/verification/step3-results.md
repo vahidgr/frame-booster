@@ -71,7 +71,8 @@ were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 6
 
 Review history for step 3 is in `../reviews/step3-rounds.md`.
 
-Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges,
-intra rule) agree with the rules as implemented in the script; the the three I-frames are fully intra (the script checks I-frames only, not that intra blocks occur exactly in intra frames). The
+Verdict for step 3 on this clip: QP agrees with the encoder's log. Structure, skip flags, the tested boundary-strength rules (8-sample grid, transform
+edges, intra rule) and the three I-frames being fully intra agree with the rules as implemented in the script (the script
+checks I-frames only, not that intra blocks occur exactly in intra frames). The
 encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values, so
 it checks QP per frame and frame types only. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
