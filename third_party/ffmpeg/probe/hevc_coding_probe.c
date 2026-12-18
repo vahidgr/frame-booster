@@ -144,8 +144,9 @@ int main(int argc, char **argv)
                 }
                 r = avcodec_send_packet(ctx, pkt);
             }
-            if (stuck) {
-                fprintf(stderr, "no progress while resending a packet\n");
+            if (stuck) {                                            /* counted once: a receive error may already be counted */
+                if (errors == 0)
+                    fprintf(stderr, "no progress while resending a packet\n");
                 errors++;
                 break;
             }

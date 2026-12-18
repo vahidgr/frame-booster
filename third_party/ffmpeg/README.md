@@ -6,11 +6,12 @@ and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded). Round 4 found a blocker (fixed in 0007);
 round 5 found that new work ran with the export off, and the probe's no-progress guard was disabled after an error
-(both fixed in 0008). Round 6 pending. Steps 3 and 4 are open.
+(both fixed in 0008). Round 6 found that 0008 had captured build outputs, and a double count in the probe (both
+fixed: 0008 now holds only the three source files). Round 7 pending. Steps 3 and 4 are open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
-Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all eight apply cleanly to the 9.0.2 tarball and the
+Each patch contains source files only (no build outputs). Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all eight apply cleanly to the 9.0.2 tarball and the
 result matches the built tree.
 
 1. `0001` export QP, skip flags and boundary strengths as `AV_FRAME_DATA_HEVC_CODING_INFO`, gated by
@@ -79,7 +80,9 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
 - Round 5: NOT ALIGNED. The probe's no-progress guard was disabled once an error had occurred, and one error could be
   counted twice (fixed in the probe). New work ran with the export off (TU marker, reset, output deferral); fixed in
   `0008`. Export-off decoding now matches the unpatched decoder: 240 of 240 frames, single-threaded and frame-threaded.
-- Round 6: pending.
+- Round 6: NOT ALIGNED. Patch 0008 had captured 237 build outputs (objects, the library, generated headers); its source
+  change is three files. Regenerated: every patch now holds source files only, and the series applies to a fresh tarball.
+  The probe counted a stuck decoder's error twice; fixed. Round 7 pending.
 
 ## Licence
 
