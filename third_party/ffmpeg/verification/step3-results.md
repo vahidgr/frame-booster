@@ -1,8 +1,8 @@
 # Step 3 verification: is the HEVC payload what it claims to be?
 
 Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with the `csv` log option; the command is
-`ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE) and POC 23 and 84
-(i-SLICE; the x265 log marks them scenecut=1). The payload was dumped with `../probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
+`ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE), and POC 23 and POC 84 (i-SLICE; the x265 log marks
+these two as scene cuts, scenecut=1). The payload was dumped with `../probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
 index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
@@ -28,12 +28,11 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exi
 - Transform edges touching an intra block have strength 2 (the spec rule): vertical 77,166 of 77,166; horizontal 76,226 of
   76,226.
 - The three I-frames are fully intra: 0 violations.
-- Information: 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength > 0. The spec gives strength 0 to
+- Information: on the 8-sample grid, 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength > 0. The spec gives strength 0 to
   inter edges without coefficients and with the same motion. Coefficients are not in the payload, so that rule is not
   tested here.
-- Prediction-unit edges: the rule for motion-based strength is not exercised by this clip. No inter edge off a transform
-  edge has a change in motion vector or reference index. The check found 0 such edges in this clip, so the rule is not
-  exercised here; the count is not evidence that the rule holds.
+- Prediction-unit edges: the motion-based strength rule is not exercised by this clip. The check counted 0 inter edges
+  off a transform edge where the motion vector or reference index changes. A zero count is not evidence that the rule holds.
 
 ## Reproducing the results
 
@@ -72,8 +71,8 @@ were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 6
 Review history for step 3 is in `../reviews/step3-rounds.md`.
 
 Verdict for step 3 on this clip: QP agrees with the encoder's log. The structure, the skip flags, the boundary-strength
-rules and the intra rule agree with the script's rules, and only where the script tests them: boundary strength is tested
-on the 8-sample grid only, and the intra rule on transform edges only. The three I-frames are fully intra; the script
+rules and the intra rule agree with the script's rules, where the script tests them: boundary strength and the intra rule
+are tested on the 8-sample grid only, and the intra rule only on transform edges. The three I-frames are fully intra; the script
 checks I-frames only, not that intra blocks occur exactly in intra frames.
 
 The encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values.

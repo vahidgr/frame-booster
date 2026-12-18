@@ -49,4 +49,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 14: NOT ALIGNED. The verdict listed boundary strength as tested without saying it is tested on the 8-sample grid
   only (now stated); frame types were described as checked in general, but enter only the I-frame check (now stated);
   three sentences were awkward (rewritten); the README's sdk/ path is now marked as the repository root.
-- Round 15: pending.
+- Round 15: NOT ALIGNED. The intra rule and the edge percentages were described without saying they are measured on the
+  8-sample grid (now stated); the POC list was ambiguous (now explicit); the prediction-unit paragraph repeated itself
+  (rewritten); a README path to ROADMAPS.md was not resolvable from this directory (now quality-enhancement/ROADMAPS.md).
+- Round 16: pending.
