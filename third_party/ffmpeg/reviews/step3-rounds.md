@@ -41,4 +41,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 11: NOT ALIGNED. The untested list was worded differently in each document, and the round 9 entry claimed it was
   identical. Fixed: one sentence, used verbatim in the README status, the README step 3 text, the results "Not verified"
   section and the verdict. The round 9 claim was false when made and is corrected here.
-- Round 12: pending.
+- Round 12: NOT ALIGNED. The README status line differed in case and punctuation from the canonical untested sentence
+  (fixed); the verdict said the intra flags agree with the encoder's frame types, which the script does not check (now
+  states what is checked: I-frames fully intra); a README path was repo-relative (now the repository's sdk/).
+- Round 13: pending.
