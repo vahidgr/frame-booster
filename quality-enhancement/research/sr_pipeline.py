@@ -6,7 +6,10 @@ usage: sr_pipeline.py INPUT.mkv OUTPUT.mkv --sr MODEL [--pre NAME] [--frames N]
 Model weights and network code live in /private/tmp/claude-501/work (official releases, see RESULTS.md).
 Output is 2x the input size. Chroma is upscaled with bicubic. Each frame is processed alone.
 """
-import argparse, json, subprocess, sys, time
+import argparse, json, os, subprocess, sys, time
+# Cap GPU memory so a run fails cleanly instead of exhausting the machine (about 5 GB on a 16 GB laptop).
+os.environ["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = "0.4"
+os.environ["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.3"
 import numpy as np
 import torch
 import torch.nn.functional as F

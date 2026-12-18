@@ -482,3 +482,29 @@ Reading:
 Not resolved: ×1.5 still leaves ref420 slightly above its master's blockiness, and only three 4-second clips from two
 sources are tested. The 96-frame confirmation was stopped to free the GPU for these tiers. It should be rerun for the
 final candidate before any claim of a general solution.
+
+## Optimisation of the sweet-spot pipeline at 720p input (1080p output at 1.5x)
+
+Measured on the laptop GPU (PyTorch MPS), per frame, inference only (`research/bench_*.py`):
+
+| stage | time | memory | notes |
+|---|---|---|---|
+| FBCNN grayscale, 720p | 1.4 s | small | warm |
+| SwinIR real-world x2, whole 720p frame, fp32 | not run whole: exceeds the 4.7 GB cap | > 4.7 GB | |
+| SwinIR real-world x2, tiles 256 (overlap 32) | 44 s | small | tile overhead |
+| SwinIR real-world x2, tiles 128 (overlap 16) | 47 s | 0.07 GB | many small tiles |
+| SwinIR real-world x2, whole 720p frame, fp16 | not run: exceeds cap | > 4.7 GB | |
+| Real-ESRGAN x2plus, whole 720p, fp32 | 2.8 s | 0.11 GB | finite output |
+| Real-ESRGAN x2plus, whole 720p, fp16 | 1.75 s | 0.09 GB | finite output |
+
+Findings:
+1. The SwinIR super-resolution is compute-bound. At 720p input it takes 40 to 50 s per frame, about 20 minutes per
+   second of video at 24 fps, so a 20-minute video would take about 16 hours. This is not usable as is.
+2. Tiling does not help: smaller tiles add overhead, and the whole-frame version needs more memory than the cap allows.
+3. Half precision is not safe for SwinIR: its output on a 360p crop is NaN. It is not a route to speed here.
+4. Real-ESRGAN x2plus is about 15 to 25 times faster and stays finite in fp16. Its quality is lower in the earlier
+   benchmark (about 6 VMAF below SwinIR at equal bitrate on HEVC) and it has the brightness offset noted above.
+5. The memory cap is now set in `sr_pipeline.py` (MPS high watermark 0.4, low 0.3). A run fails with an error at about
+   5 GB instead of exhausting the machine.
+
+Not done: a Core ML export of either model, and a quality-speed check of Real-ESRGAN at the 1.5x sweet spot.
