@@ -19,10 +19,10 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exi
 - Transform and CU sizes are log2 2..6: 0 violations. The script does not identify the CU type beyond the skip flag. Of
   2,802,688 units with size 6, 2,736,384 are on skipped minimum CBs. The rest are on non-skipped CUs, which the payload
   does not describe further.
-- Each unit lies in the aligned square of its size that holds it. That square is inside the picture and holds one size
-  (5,529,600 units): 0 violations.
-- Skipped minimum CBs: 1,143,545, all checked; each has one size >= 8 across the CB. No skipped CB lies on the picture
-  edge unchecked.
+- Each of the 5,529,600 units lies in the aligned square of its size that contains it. That square is inside the picture
+  and has one size across it: 0 violations.
+- Skipped minimum CBs: 1,143,545 are checked, and each has a size of at least 8 across the whole CB. No skipped CB on the
+  picture edge is left unchecked.
 - Boundary strength > 0 lies only on transform edges, on the 8-sample grid: vertical 301,750 of 301,750; horizontal
   299,038 of 299,038.
 - Transform edges touching an intra block have strength 2 (the spec rule): vertical 77,166 of 77,166; horizontal 76,226 of
@@ -64,15 +64,17 @@ Not verified: motion vectors against the pixels; per-block QP; the inter zero-st
 ## How the verification was corrected (from review)
 
 The first version was NOT ALIGNED on review: it silently skipped misaligned blocks, tested vertical edges only, and overstated
-claims. Rounds 2 and 3 found further overstatements (the cause of size 6, the pixel-step claim, prediction-unit edges,
-silently skipped edge blocks). The script now counts every violation in both directions, asserts the minimum CB size, and
+claims. Rounds 2 and 3 found further overstatements: the explanation of size 6, the pixel-step claim, the prediction-unit
+edges and the silently skipped edge blocks. The script now counts every violation in both directions, asserts the minimum CB size, and
 reports the cases it cannot classify. Two false alarms in the checks themselves were found and fixed: a unit tested as if it
 were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 64.
 
 Review history for step 3 is in `../reviews/step3-rounds.md`.
 
-Verdict for step 3 on this clip: QP agrees with the encoder's log. Structure, skip flags, the tested boundary-strength rules (8-sample grid, transform
-edges, intra rule) and the three I-frames being fully intra agree with the rules as implemented in the script (the script
-checks I-frames only, not that intra blocks occur exactly in intra frames). The
-encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values, so
-it checks QP per frame and frame types only. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+Verdict for step 3 on this clip: QP agrees with the encoder's log. The structure, the skip flags, the boundary-strength
+rules and the intra rule agree with the script's rules, and only where the script tests them: boundary strength is tested
+on the 8-sample grid only, and the intra rule on transform edges only. The three I-frames are fully intra; the script
+checks I-frames only, not that intra blocks occur exactly in intra frames.
+
+The encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values.
+Frame types enter the check only through the I-frame test. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.

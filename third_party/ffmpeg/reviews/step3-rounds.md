@@ -46,4 +46,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   states what is checked: I-frames fully intra); a README path was repo-relative (now the repository's sdk/).
 - Round 13: NOT ALIGNED. A doubled word, a missing sentence break and a missing word in the README; the verdict tied QP
   to the script's rules (QP is checked against the encoder log; corrected to say so).
-- Round 14: pending.
+- Round 14: NOT ALIGNED. The verdict listed boundary strength as tested without saying it is tested on the 8-sample grid
+  only (now stated); frame types were described as checked in general, but enter only the I-frame check (now stated);
+  three sentences were awkward (rewritten); the README's sdk/ path is now marked as the repository root.
+- Round 15: pending.
