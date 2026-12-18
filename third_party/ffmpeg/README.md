@@ -6,7 +6,7 @@ and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Status: step 2 implemented and verified on the test file (single-threaded); review round 11 ALIGNED. Step 3 checked on a
 4 s x265 clip. Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
-The review history is in `reviews/step3-rounds.md` (rounds 1 to 20 NOT ALIGNED, round 21 pending). Step 4 is open.
+The step 3 review history is in `reviews/step3-rounds.md` (rounds 1 to 21 NOT ALIGNED, round 22 pending). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 

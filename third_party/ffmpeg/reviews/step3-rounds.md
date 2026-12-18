@@ -70,4 +70,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   checked); the results said "exit status 0", which the output file does not record (removed); "non-skipped CUs" was
   a per-CU claim for a per-min-CB flag (now min CBs that are not skipped); the probe CSV had no generating command (added);
   the QP script dropped unmatched frames silently (now an error).
-- Round 21: pending.
+- Round 21: NOT ALIGNED. The prediction-unit zero count was not limited to the 8-sample grid (now stated); the results'
+  correction history cited findings that the round record does not contain (rewritten to match this file); the README's
+  "review history" now says step 3's.
+- Round 22: pending.

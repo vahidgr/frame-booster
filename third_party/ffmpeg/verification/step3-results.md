@@ -6,8 +6,8 @@ these two as scene cuts, scenecut=1). The payload was dumped with `../probe/hevc
 index = POC for this clip).
 
 Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
-HEVC data against the encoder's own log (QP) and against the codec's rules, as implemented in the script (structure,
-boundary strength, intra rule). The rules are not an independent measurement of the codec: they are the spec's rules, as written in the script.
+HEVC data against the encoder's own log (QP) and against the codec's rules (structure, boundary strength, intra rule), as
+written in the script. These rules are the spec's, not an independent measurement of the codec.
 
 ## Results
 
@@ -30,8 +30,9 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`; eac
 - Information: on the 8-sample grid, 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength > 0. The spec gives strength 0 to
   inter edges without coefficients and with the same motion. Coefficients are not in the payload, so that rule is not
   tested here.
-- Prediction-unit edges: the motion-based strength rule is not exercised by this clip. The check counted 0 inter edges
-  off a transform edge where the motion vector or reference index changes. A zero count is not evidence that the rule holds.
+- Prediction-unit edges: on the 8-sample grid, the motion-based strength rule is not exercised by this clip. The check
+  counted 0 inter edges off a transform edge where the motion vector or reference index changes. A zero count is not
+  evidence that the rule holds.
 
 ## Reproducing the results
 
@@ -62,11 +63,12 @@ Not verified: motion vectors against the pixels; per-block QP; the inter zero-st
 
 ## How the verification was corrected (from review)
 
-The first version was NOT ALIGNED on review: it silently skipped misaligned blocks, tested vertical edges only, and overstated
-claims. Rounds 2 and 3 found further overstatements: the explanation of size 6, the pixel-step claim, the prediction-unit
-edges and the silently skipped edge blocks. The script now counts every violation in both directions, asserts the minimum CB size, and
-counts any value it cannot classify as a violation. Two false alarms in the checks themselves were found and fixed: a unit tested as if it
-were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 64.
+The review rounds are recorded in `../reviews/step3-rounds.md`, with each round's outcome. In short: round 1 found that
+misaligned blocks were skipped silently, vertical edges only were checked, and claims went beyond the code. Rounds 2 and
+3 found that the size-6 explanation was wrong, the minimum CB size was assumed rather than asserted, the I-frame count
+was wrong, the prediction-unit edges were not checked, the pixel-step claim had no script behind it, and the README
+status contradicted itself. The script now counts every violation in both directions, asserts the minimum CB size, and
+counts any value it cannot classify as a violation.
 
 Review history for step 3 is in `../reviews/step3-rounds.md`.
 
