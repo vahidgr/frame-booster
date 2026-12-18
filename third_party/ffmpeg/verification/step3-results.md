@@ -34,6 +34,20 @@ Structure and rules (`verify_payload.py`; the output is `verify_output.txt`, exi
 - Prediction-unit edges: the rule for motion-based strength is not exercised by this clip. No inter edge off a transform
   edge has a change in motion vector or reference index (0 found), so no such edge exists to test.
 
+## Reproducing the results
+
+The QP check is reproducible from committed files: `qp_vs_x265.py data/x265_720_4s.csv data/probe_720_4s.csv` prints
+`verify_qp_output.txt`.
+
+The structural check reads the payload dumps, which are not committed (82 MB). They are regenerated with the patched
+library (`/private/tmp/claude-501/work/ffmpeg/install`, not in the repository):
+
+    x265 clip: ffmpeg -i <720p master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2 x265_720.mkv
+    dumps:     hevc_coding_probe x265_720.mkv 96 frame DUMP_DIR     (writes frame_00000.bin ... frame_00095.bin)
+    check:     verify_payload.py DUMP_DIR x265.csv                   (output: verify_output.txt)
+
+The dump set's fingerprint (SHA-256 of the sorted per-file SHA-256 values) is `ad9eafa58623a825ef0be00ffd8ea14016e4009269a9690152a4d29b74080925`.
+
 ## Not verified
 
 - Motion vectors against the pixels. The payload has no reference POC: `ref_idx` indexes the reference list, not a frame.
@@ -53,5 +67,5 @@ were a block origin, and sizes up to 32 assumed where skipped 64x64 CUs record 6
 
 Review history for step 3 is in `reviews/step3-rounds.md`.
 
-Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges, intra
-rule) agree with the encoder's log and the codec's own rules. Motion, per-block QP and prediction-unit boundary strength are not verified.
+Verdict for step 3 on this clip: QP, structure, skip flags, intra flags and the tested boundary-strength rules (8-sample grid, transform edges,
+intra rule) agree with the encoder's log and with the rules as implemented in the script. Motion, per-block QP and prediction-unit boundary strength are not verified.

@@ -24,4 +24,8 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
 - Round 6: NOT ALIGNED. The README round count was out of date; the QP inputs were not in the repository (now saved in
   `verification/data/`, output in `verification/verify_qp_output.txt`); the second reference was described as independent
   when it is the spec rule as implemented in the script (corrected).
-- Round 7: pending.
+- Round 7: NOT ALIGNED. The README still said "independent references" (corrected); the verdict lost the "as implemented in
+  the script" qualifier (restored); the payload dumps the structural check reads were not in the repository (the
+  regeneration commands and the dump-set fingerprint are now in the results file; the dumps themselves are 82 MB and not
+  committed).
+- Round 8: pending.
