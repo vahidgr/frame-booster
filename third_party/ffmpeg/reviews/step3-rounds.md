@@ -21,4 +21,7 @@ Each round is a Haiku review, read-only, against the README step 3 plan and the 
   untested and prediction-unit boundary strength is open; the results file pointed to encode notes that did not exist;
   the round 4 entry named the wrong commit for its fixes; and two reviewer scratch files had been written outside the
   repository (removed).
-- Round 6: pending.
+- Round 6: NOT ALIGNED. The README round count was out of date; the QP inputs were not in the repository (now saved in
+  `verification/data/`, output in `verification/verify_qp_output.txt`); the second reference was described as independent
+  when it is the spec rule as implemented in the script (corrected).
+- Round 7: pending.
