@@ -13,7 +13,7 @@ for m in ref300 ref420 beach; do
   ffmpeg -v error -y -i $SET/m_$m.mkv -frames:v $N -c:v ffv1 mast_$m.mkv
   for pair in "360:x2" "480:x15" "576:x125"; do
     src=${pair%%:*}; tag=${pair#*:}
-    in=$SET/eq/eq_${src}_${m}.mkv
+    in=$SET/eq/${PFX:-eq}_${src}_${m}.mkv
     true
     true
     true

@@ -438,3 +438,47 @@ about 7 to 8 above Lanczos at the same scale, and blockiness within 0.02 of the 
 Limits: 24 frames per clip in the screens, three clips, one bitrate tier (CRF 23 equivalent). The confirmation at 96
 frames is in progress. No model has been tested on the user's HEVC test file, and no bitrate tier below CRF 23 equivalent
 has been tested.
+
+## Bitrate tiers and HEVC: confirmation of the 1.5x sweet spot (24 frames, 3 clips)
+
+Tiers (each scale matched to the 360p input's bitrate, within about 10%; `research/make_tier.sh`):
+- CRF 23 H.264 (screen 2, above).
+- Low tier: H.264 at the 360p CRF 30 bitrate (446 to 524 kb/s per clip).
+- HEVC: x265 at the 360p CRF 23 bitrate (715 to 1626 kb/s per clip). This matches the codec of the user's test file.
+The source is always the 720p master, so the HEVC tier is a test of the upscaler on HEVC-coded input. A 720p master is
+used because the user's 1080p file is an upscale of 720p content.
+
+Mean VMAF across three clips, and blockiness excess over the master (mean):
+
+| tier | method | VMAF mean | blockiness excess (mean) |
+|---|---|---|---|
+| CRF 23 H.264 | SR x2, real-world + FBCNN | 95.9 | +0.02 |
+| CRF 23 H.264 | SR x1.5 | 94.1 | −0.01 |
+| CRF 23 H.264 | SR x1.25 | 93.4 | −0.01 |
+| CRF 23 H.264 | Lanczos x2 | 84.9 | +0.05 |
+| low H.264 | SR x2 | 82.1 | −0.00 |
+| low H.264 | SR x1.5 | 80.1 | −0.00 |
+| low H.264 | SR x1.25 | 74.1 | +0.01 |
+| low H.264 | Lanczos x2 | 69.8 | +0.06 |
+| HEVC | SR x2 | 96.8 | +0.00 |
+| HEVC | SR x1.5 | 97.1 | −0.00 |
+| HEVC | SR x1.25 | 96.7 | −0.00 |
+| HEVC | Lanczos x2 | 86.4 | +0.05 |
+| HEVC | Lanczos x1.5 | 90.0 | −0.00 |
+
+Real-ESRGAN x2plus (with its brightness offset on the beach clip) stays below the real-world SwinIR at every tier and
+scale, so it is not the candidate.
+
+Reading:
+1. The real-world SwinIR model with FBCNN preprocessing is the best of the tested models at every tier.
+2. ×1.5 is the sweet spot for blockiness. At the HEVC tier it also matches ×2 on quality (97.1 against 96.8). At the
+   CRF 23 and low H.264 tiers it gives up about 1.8 and 2.0 VMAF against ×2, and in return blockiness is at or below
+   the master's level on average.
+3. ×1.25 is consistently a little below ×1.5 on quality, and its blockiness gain over ×1.5 is small. It is not the
+   sweet spot.
+4. The residual problem is the hard clip (ref420). With ×2 its blockiness stays 0.03 to 0.07 above the master at
+   every tier except the CRF 23 tier, and ×1.5 reduces that to about +0.01 to +0.02.
+
+Not resolved: ×1.5 still leaves ref420 slightly above its master's blockiness, and only three 4-second clips from two
+sources are tested. The 96-frame confirmation was stopped to free the GPU for these tiers. It should be rerun for the
+final candidate before any claim of a general solution.
