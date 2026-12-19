@@ -1,0 +1,21 @@
+CC	libavcodec/hevc/data.o
+CC	libavcodec/hevc/dsp.o
+CC	libavcodec/hevc/filter.o
+CC	libavcodec/hevc/cabac.o
+CC	libavcodec/hevc/hevcdec.o
+CC	libavcodec/hevc/mvs.o
+CC	libavcodec/hevc/parse.o
+CC	libavcodec/hevc/parser.o
+CC	libavcodec/hevc/pred.o
+CC	libavcodec/hevc/ps.o
+CC	libavcodec/hevc/refs.o
+CC	libavcodec/hevc/sei.o
+GEN	libavcodec/libavcodec.ver
+LD	libavcodec/libavcodec.63.dylib
+ld: warning: -single_module is obsolete
+LD	libavformat/libavformat.63.dylib
+ld: warning: -single_module is obsolete
+LD	libavfilter/libavfilter.12.dylib
+ld: warning: -single_module is obsolete
+LD	libavdevice/libavdevice.63.dylib
+ld: warning: -single_module is obsolete

@@ -1,0 +1,279 @@
+From 090e4705251ea699a73efe097f9394b94755b7dc Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Fri, 18 Dec 2026 22:38:41 +0100
+Subject: [PATCH 04/11] Review fixes: motion field and TU plane in the payload,
+ robust flag clear, frame-thread safe deferral
+
+---
+ libavcodec/hevc/filter.c     | 12 +++++++++-
+ libavcodec/hevc/hevcdec.c    | 38 +++++++++++++++++++++++--------
+ libavcodec/hevc/hevcdec.h    |  3 ++-
+ libavcodec/hevc/refs.c       |  8 +++++--
+ libavutil/hevc_coding_info.h | 44 ++++++++++++++++++++++++++++--------
+ libavutil/side_data.c        |  3 ++-
+ 6 files changed, 84 insertions(+), 24 deletions(-)
+
+diff --git a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
+index e897ad5..69afd84 100644
+--- a/libavcodec/hevc/filter.c
++++ b/libavcodec/hevc/filter.c
+@@ -739,7 +739,7 @@ static int boundary_strength(const HEVCContext *s, const MvField *curr, const Mv
+     return 1;
+ }
+ 
+-void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, const HEVCLayerContext *l,
++void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, HEVCLayerContext *l,
+                                            const HEVCPPS *pps,
+                                            int x0, int y0, int log2_trafo_size)
+ {
+@@ -754,6 +754,16 @@ void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, const HEVCLayer
+                            (x0 >> log2_min_pu_size)].pred_flag == PF_INTRA;
+     int boundary_upper, boundary_left;
+     int i, j, bs;
++    /* research patch: remember the transform size of every 4x4 block covered by this block */
++    if (l->tu_log2) {
++        const int n = 1 << log2_trafo_size;
++        for (j = 0; j < n; j += 4)
++            for (i = 0; i < n; i += 4) {
++                const int bx = (x0 + i) >> 2, by = (y0 + j) >> 2;
++                if (bx < l->bs_width && by < l->bs_height)
++                    l->tu_log2[by * l->bs_width + bx] = log2_trafo_size;
++            }
++    }
+ 
+     boundary_upper = y0 > 0 && !(y0 & 7);
+     if (boundary_upper &&
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index 5322b60..0e4eb18 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -90,6 +90,7 @@ static void pic_arrays_free(HEVCLayerContext *l)
+     av_freep(&l->tab_slice_address);
+     av_freep(&l->filter_slice_edges);
+ 
++    av_freep(&l->tu_log2);
+     av_freep(&l->horizontal_bs);
+     av_freep(&l->vertical_bs);
+ 
+@@ -140,6 +141,9 @@ static int pic_arrays_init(HEVCLayerContext *l, const HEVCSPS *sps)
+     if (!l->qp_y_tab || !l->filter_slice_edges || !l->tab_slice_address)
+         goto fail;
+ 
++    l->tu_log2 = av_calloc(l->bs_width, l->bs_height);
++    if (!l->tu_log2)
++        goto fail;
+     l->horizontal_bs = av_calloc(l->bs_width, l->bs_height);
+     l->vertical_bs   = av_calloc(l->bs_width, l->bs_height);
+     if (!l->horizontal_bs || !l->vertical_bs)
+@@ -3271,6 +3275,7 @@ static int hevc_frame_start(HEVCContext *s, HEVCLayerContext *l,
+     }
+ 
+     memset(l->horizontal_bs, 0, l->bs_width * l->bs_height);
++    memset(l->tu_log2, 0, l->bs_width * l->bs_height);
+     memset(l->vertical_bs,   0, l->bs_width * l->bs_height);
+     memset(l->cbf_luma,      0, sps->min_tb_width * sps->min_tb_height);
+     memset(l->is_pcm,        0, (sps->min_pu_width + 1) * (sps->min_pu_height + 1));
+@@ -3475,14 +3480,17 @@ static int verify_md5(HEVCContext *s, AVFrame *frame)
+     }
+ 
+ /* Copy the decoder's per-frame coding tables into frame side data (research patch, see third_party/ffmpeg). */
+-static int hevc_export_coding_info(const HEVCLayerContext *l, AVFrame *f)
++static int hevc_export_coding_info(const HEVCLayerContext *l, const HEVCFrame *out)
+ {
+     const HEVCSPS *sps = l->sps;
+     const size_t n_cb = (size_t)sps->min_cb_width * sps->min_cb_height;
+     const size_t n_bs = (size_t)l->bs_width * l->bs_height;
+-    const size_t size = sizeof(AVHEVCCodingInfo) + 2 * n_cb + 2 * n_bs;
+-    AVFrameSideData *sd = av_frame_new_side_data(f, AV_FRAME_DATA_HEVC_CODING_INFO, size);
++    const size_t n_pu = (size_t)sps->min_pu_width * sps->min_pu_height;
++    const size_t size = sizeof(AVHEVCCodingInfo) + 2 * n_cb + 4 * n_bs + n_pu * sizeof(AVHEVCPUMotion);
++    AVFrameSideData *sd = av_frame_new_side_data(out->f, AV_FRAME_DATA_HEVC_CODING_INFO, size);
+     AVHEVCCodingInfo *info;
++    AVHEVCPUMotion *mv;
++    size_t i;
+ 
+     if (!sd)
+         return AVERROR(ENOMEM);
+@@ -3492,10 +3500,22 @@ static int hevc_export_coding_info(const HEVCLayerContext *l, AVFrame *f)
+     info->min_cb_h    = sps->min_cb_height;
+     info->bs_w        = l->bs_width;
+     info->bs_h        = l->bs_height;
+-    memcpy(av_hevc_coding_info_qp(info),   l->qp_y_tab,     n_cb);
+-    memcpy(av_hevc_coding_info_skip(info), l->skip_flag,    n_cb);
+-    memcpy(av_hevc_coding_info_bs_ver(info), l->vertical_bs,   n_bs);
++    info->min_pu_w    = sps->min_pu_width;
++    info->min_pu_h    = sps->min_pu_height;
++    memcpy(av_hevc_coding_info_qp(info),     l->qp_y_tab,     n_cb);
++    memcpy(av_hevc_coding_info_skip(info),   l->skip_flag,    n_cb);
++    memcpy(av_hevc_coding_info_bs_ver(info), l->vertical_bs,  n_bs);
+     memcpy(av_hevc_coding_info_bs_hor(info), l->horizontal_bs, n_bs);
++    memcpy(av_hevc_coding_info_tu_log2(info), l->tu_log2,     n_bs);
++    mv = av_hevc_coding_info_mv(info);
++    for (i = 0; i < n_pu; i++) {
++        const MvField *f = &out->tab_mvf[i];
++        AVHEVCPUMotion *m = &mv[i];
++        m->mv[0] = f->mv[0].x; m->mv[1] = f->mv[0].y;
++        m->mv[2] = f->mv[1].x; m->mv[3] = f->mv[1].y;
++        m->ref_idx[0] = f->ref_idx[0]; m->ref_idx[1] = f->ref_idx[1];
++        m->pred_flag  = f->pred_flag;
++    }
+     return 0;
+ }
+ 
+@@ -3523,7 +3543,7 @@ static int hevc_frame_end(HEVCContext *s, HEVCLayerContext *l)
+     }
+ 
+     if (s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) {
+-        ret = hevc_export_coding_info(l, out->f);
++        ret = hevc_export_coding_info(l, out);
+         if (ret < 0) {
+             out->flags &= ~HEVC_FRAME_FLAG_DECODING;
+             return ret;
+@@ -3830,8 +3850,8 @@ fail:
+ 
+         if (ret >= 0)
+             ret = hevc_frame_end(s, l);
+-        else
+-            l->cur_frame->flags &= ~HEVC_FRAME_FLAG_DECODING;
++        /* whatever happened, the frame is no longer being decoded */
++        l->cur_frame->flags &= ~HEVC_FRAME_FLAG_DECODING;
+ 
+         if (s->avctx->active_thread_type == FF_THREAD_FRAME)
+             ff_progress_frame_report(&l->cur_frame->tf, INT_MAX);
+diff --git a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
+index faf3d1c..65548e6 100644
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -481,6 +481,7 @@ typedef struct HEVCLayerContext {
+ 
+     uint8_t                *horizontal_bs;
+     uint8_t                *vertical_bs;
++    uint8_t                *tu_log2;   ///< log2 transform size per 4x4 luma block (research patch)
+ 
+     uint8_t                *sao_pixel_buffer_h[3];
+     uint8_t                *sao_pixel_buffer_v[3];
+@@ -709,7 +710,7 @@ void ff_hevc_hls_filters(HEVCLocalContext *lc, const HEVCLayerContext *l,
+ void ff_hevc_set_qPy(HEVCLocalContext *lc,
+                      const HEVCLayerContext *l, const HEVCPPS *pps,
+                      int xBase, int yBase, int log2_cb_size);
+-void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, const HEVCLayerContext *l,
++void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, HEVCLayerContext *l,
+                                            const HEVCPPS *pps,
+                                            int x0, int y0, int log2_trafo_size);
+ int ff_hevc_cu_qp_delta_sign_flag(HEVCLocalContext *lc);
+diff --git a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
+index f7666b0..f4a7697 100644
+--- a/libavcodec/hevc/refs.c
++++ b/libavcodec/hevc/refs.c
+@@ -245,7 +245,10 @@ int ff_hevc_set_new_ref(HEVCContext *s, HEVCLayerContext *l, int poc)
+     else
+         ref->flags = HEVC_FRAME_FLAG_SHORT_REF;
+ 
+-    ref->flags |= HEVC_FRAME_FLAG_DECODING;
++    /* Only single-threaded decoding defers output (see ff_hevc_output_frames). Frame threads keep the
++     * unpatched behaviour: setting the flag there stalls the DPB. */
++    if (!(s->avctx->active_thread_type & FF_THREAD_FRAME))
++        ref->flags |= HEVC_FRAME_FLAG_DECODING;
+     ref->poc      = poc;
+     ref->f->crop_left   = l->sps->output_window.left_offset;
+     ref->f->crop_right  = l->sps->output_window.right_offset;
+@@ -307,7 +310,8 @@ int ff_hevc_output_frames(HEVCContext *s,
+             AVFrame *f = frame->needs_fg ? frame->frame_grain : frame->f;
+ 
+             /* The smallest POC is still being decoded: wait for its frame-end, output on the next call. */
+-            if (frame->flags & HEVC_FRAME_FLAG_DECODING)
++            if ((frame->flags & HEVC_FRAME_FLAG_DECODING) &&
++                !(s->avctx->active_thread_type & FF_THREAD_FRAME))
+                 return 0;
+             int output = !discard && (layers_active_output & (1 << min_layer));
+ 
+diff --git a/libavutil/hevc_coding_info.h b/libavutil/hevc_coding_info.h
+index bf09b5b..2c21fc8 100644
+--- a/libavutil/hevc_coding_info.h
++++ b/libavutil/hevc_coding_info.h
+@@ -2,29 +2,43 @@
+  * HEVC coding metadata exported as frame side data (AV_FRAME_DATA_HEVC_CODING_INFO).
+  *
+  * Added for Frame Booster (research patch on FFmpeg 9.0.2). Exported by libavcodec's HEVC decoder when the
+- * caller sets AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS.
++ * caller sets AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS. Why a new type and not AVVideoEncParams: that type holds
++ * one QP delta per block only; skip flags, deblocking boundary strengths, transform sizes and motion vectors
++ * have no field in it.
+  *
+- * Payload layout (all arrays follow the header, in this order, no padding between them):
+- *   int8_t  qp[min_cb_w * min_cb_h];     QpY per minimum coding block, raster order (index y * min_cb_w + x)
+- *   uint8_t skip[min_cb_w * min_cb_h];   cu_skip_flag per minimum coding block, same indexing
+- *   uint8_t bs_ver[bs_w * bs_h];         deblocking boundary strength of vertical edges, 4x4 luma grid,
+- *                                        index y * bs_w + x, bs_w = (width >> 2) + 1 as in libavcodec
+- *   uint8_t bs_hor[bs_w * bs_h];         same for horizontal edges
+- * The grid is the one libavcodec uses internally; values are the decoder's own tables, copied at frame end.
++ * Payload layout: the AVHEVCCodingInfo header, then these arrays in this order, no padding:
++ *   int8_t  qp[min_cb_w * min_cb_h];      QpY per minimum coding block, index y * min_cb_w + x
++ *   uint8_t skip[min_cb_w * min_cb_h];    cu_skip_flag per minimum coding block, same indexing
++ *   uint8_t bs_ver[bs_w * bs_h];          deblocking boundary strength, vertical edges, 4x4 luma grid,
++ *                                         index y * bs_w + x, bs_w = (width >> 2) + 1 as in libavcodec
++ *   uint8_t bs_hor[bs_w * bs_h];          same, horizontal edges
++ *   uint8_t tu_log2[bs_w * bs_h];         log2 size of the transform block covering each 4x4 luma block;
++ *                                         for CUs without a transform tree, the CU size
++ *   AVHEVCPUMotion mv[min_pu_w * min_pu_h]  motion of each minimum prediction block (4x4), raster order
+  */
+ #ifndef AVUTIL_HEVC_CODING_INFO_H
+ #define AVUTIL_HEVC_CODING_INFO_H
+ 
++#include <stddef.h>
+ #include <stdint.h>
+ 
+ typedef struct AVHEVCCodingInfo {
+     int32_t log2_min_cb;   ///< log2 of the minimum coding block size in luma samples
+     int32_t min_cb_w;      ///< minimum coding blocks per row
+     int32_t min_cb_h;      ///< minimum coding block rows
+-    int32_t bs_w;          ///< 4x4 boundary-strength grid width
+-    int32_t bs_h;          ///< 4x4 boundary-strength grid height
++    int32_t bs_w;          ///< 4x4 luma grid width (boundary strengths, TU sizes)
++    int32_t bs_h;          ///< 4x4 luma grid height
++    int32_t min_pu_w;      ///< minimum prediction block columns (4x4)
++    int32_t min_pu_h;      ///< minimum prediction block rows (4x4)
+ } AVHEVCCodingInfo;
+ 
++/** Motion of one minimum prediction block. mv[2 * list + component], in quarter luma samples. */
++typedef struct AVHEVCPUMotion {
++    int16_t mv[4];
++    int8_t  ref_idx[2];
++    int8_t  pred_flag;     ///< bit 0: list 0 used, bit 1: list 1 used, 0 for intra
++} AVHEVCPUMotion;
++
+ static inline int8_t *av_hevc_coding_info_qp(AVHEVCCodingInfo *i)
+ {
+     return (int8_t *)(i + 1);
+@@ -45,4 +59,14 @@ static inline uint8_t *av_hevc_coding_info_bs_hor(AVHEVCCodingInfo *i)
+     return av_hevc_coding_info_bs_ver(i) + (size_t)i->bs_w * i->bs_h;
+ }
+ 
++static inline uint8_t *av_hevc_coding_info_tu_log2(AVHEVCCodingInfo *i)
++{
++    return av_hevc_coding_info_bs_hor(i) + (size_t)i->bs_w * i->bs_h;
++}
++
++static inline AVHEVCPUMotion *av_hevc_coding_info_mv(AVHEVCCodingInfo *i)
++{
++    return (AVHEVCPUMotion *)(av_hevc_coding_info_tu_log2(i) + (size_t)i->bs_w * i->bs_h);
++}
++
+ #endif /* AVUTIL_HEVC_CODING_INFO_H */
+diff --git a/libavutil/side_data.c b/libavutil/side_data.c
+index d88bdb1..72ea661 100644
+--- a/libavutil/side_data.c
++++ b/libavutil/side_data.c
+@@ -61,7 +61,8 @@ static const AVSideDataDescriptor sd_props[] = {
+     [AV_FRAME_DATA_IAMF_MIX_GAIN_PARAM]         = { "IAMF Mix Gain Parameter Data" },
+     [AV_FRAME_DATA_IAMF_DEMIXING_INFO_PARAM]    = { "IAMF Demixing Info Parameter Data",            AV_SIDE_DATA_PROP_CHANNEL_DEPENDENT },
+     [AV_FRAME_DATA_IAMF_RECON_GAIN_INFO_PARAM]  = { "IAMF Recon Gain Info Parameter Data" },
+-    [AV_FRAME_DATA_RAW_COLOR_PARAMS]            = { "RAW camera color parameters",                  AV_SIDE_DATA_PROP_GLOBAL | AV_SIDE_DATA_PROP_COLOR_DEPENDENT },    [AV_FRAME_DATA_HEVC_CODING_INFO]            = { "HEVC coding info", AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
++    [AV_FRAME_DATA_RAW_COLOR_PARAMS]            = { "RAW camera color parameters",                  AV_SIDE_DATA_PROP_GLOBAL | AV_SIDE_DATA_PROP_COLOR_DEPENDENT },
++    [AV_FRAME_DATA_HEVC_CODING_INFO]            = { "HEVC coding info", AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+ };
+ 
+ const AVSideDataDescriptor *av_frame_side_data_desc(enum AVFrameSideDataType type)
+-- 
+2.54.0 (Apple Git-157)
+

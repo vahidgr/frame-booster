@@ -1,0 +1,5 @@
+frames 96, inter units in skipped CUs 4932312, deblocking-safe 4749211, compared 4749211
+PASS motion matches pixels exactly (units with a mismatch: 0 of 4749211, mismatching samples: 0)
+info: compared units that are bi-predicted: 2789267; with a fractional motion vector in a used list: 144102
+info: boundary-strength entries greater than zero over all frames: 334624
+PASS prediction-unit edges with differing motion have boundary strength >= 1 (edges: 122132, with strength 0: 0)

@@ -1,0 +1,4 @@
+[trace_headers @ 0x79dd00c0f0] 186         log2_min_luma_coding_block_size_minus3                      1 = 0
+[trace_headers @ 0x79dd00c0f0] 187         log2_diff_max_min_luma_coding_block_size                00100 = 3
+[trace_headers @ 0x79dd00c0f0] 27          init_qp_minus26                                             1 = 0
+[trace_headers @ 0x79dd00c0f0] 31          diff_cu_qp_delta_depth                                    011 = 2

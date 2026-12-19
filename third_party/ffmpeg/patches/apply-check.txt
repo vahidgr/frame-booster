@@ -1,0 +1,30 @@
+Patched tree commit that the series was generated from: 2cf0c40 (scratch repository, FFmpeg 9.0.2 baseline ae2bc3f).
+$ tar -xJf ffmpeg-9.0.2.tar.xz; git init; git add -A; git commit -m baseline   (fresh repository)
+$ git am patches/*.patch   (from /Users/air/frame-booster/third_party/ffmpeg/patches, in name order)
+Applying: HEVC: export QP, skip flags and deblocking boundary strengths as frame side data
+Applying: Install the HEVC coding-info header
+Applying: HEVC: queue output only after the frame-end, so the coding info is attached to every frame
+Applying: Review fixes: motion field and TU plane in the payload, robust flag clear, frame-thread safe deferral
+Applying: Review round 2 fixes: payload order, TU plane independent of deblocking, const-correct call chain, allocation size
+Applying: PCM path: writable layer context for the TU marker
+Applying: Refuse the coding-info export under frame threads with an explicit error
+Applying: Export-off behaviour unchanged: TU marker, its reset and the output deferral run only when the export is requested
+Applying: Allocate the TU array only when the coding-info export is requested
+Applying: Export the reference POC of each motion record; const fixes; export refused under slice threads
+Applying: Export the luma coded-block flag per 4x4 block as a fourth plane of the coding-info payload
+git am exit 0
+$ git log --oneline
+4f6487d Export the luma coded-block flag per 4x4 block as a fourth plane of the coding-info payload
+716a410 Export the reference POC of each motion record; const fixes; export refused under slice threads
+d854689 Allocate the TU array only when the coding-info export is requested
+7a972b8 Export-off behaviour unchanged: TU marker, its reset and the output deferral run only when the export is requested
+2d7f22b Refuse the coding-info export under frame threads with an explicit error
+53c8caa PCM path: writable layer context for the TU marker
+9ae84d5 Review round 2 fixes: payload order, TU plane independent of deblocking, const-correct call chain, allocation size
+a3e199f Review fixes: motion field and TU plane in the payload, robust flag clear, frame-thread safe deferral
+1906bab HEVC: queue output only after the frame-end, so the coding info is attached to every frame
+77a0aaa Install the HEVC coding-info header
+92c2366 HEVC: export QP, skip flags and deblocking boundary strengths as frame side data
+897fa95 baseline
+$ git log --oneline | wc -l
+      12

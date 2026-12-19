@@ -1,0 +1,5 @@
+QG origins checked 7636, informative (left != above) 2533, mismatches 0 (identity reading)
+PASS predictor rule holds on every checked QG (informative cases 2533, minimum 1000)
+PASS control stride reading: checked 7636, mismatches 1451 (must be > 0)
+PASS control transposed reading: checked 7636, mismatches 6218 (must be > 0)
+info: region-of-interest median QP inside minus outside = 0.0 (requested rectangle; not ground truth, see the docstring)

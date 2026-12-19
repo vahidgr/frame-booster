@@ -1,0 +1,168 @@
+From 5d272a2baf25caf1136d3322f1097dea47a6c8c0 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Fri, 18 Dec 2026 22:24:40 +0100
+Subject: [PATCH 01/11] HEVC: export QP, skip flags and deblocking boundary
+ strengths as frame side data
+
+---
+ libavcodec/hevc/hevcdec.c    | 34 +++++++++++++++++++++++++
+ libavutil/frame.h            |  7 ++++++
+ libavutil/hevc_coding_info.h | 48 ++++++++++++++++++++++++++++++++++++
+ libavutil/side_data.c        |  2 +-
+ 4 files changed, 90 insertions(+), 1 deletion(-)
+ create mode 100644 libavutil/hevc_coding_info.h
+
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index a3be41a..c3da5f1 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -23,6 +23,8 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++#include <string.h>
++
+ #include "config_components.h"
+ 
+ #include "libavutil/attributes.h"
+@@ -30,6 +32,7 @@
+ #include "libavutil/common.h"
+ #include "libavutil/container_fifo.h"
+ #include "libavutil/film_grain_params.h"
++#include "libavutil/hevc_coding_info.h"
+ #include "libavutil/internal.h"
+ #include "libavutil/md5.h"
+ #include "libavutil/mem.h"
+@@ -3471,6 +3474,31 @@ static int verify_md5(HEVCContext *s, AVFrame *frame)
+     return err;
+     }
+ 
++/* Copy the decoder's per-frame coding tables into frame side data (research patch, see third_party/ffmpeg). */
++static int hevc_export_coding_info(const HEVCLayerContext *l, AVFrame *f)
++{
++    const HEVCSPS *sps = l->sps;
++    const size_t n_cb = (size_t)sps->min_cb_width * sps->min_cb_height;
++    const size_t n_bs = (size_t)l->bs_width * l->bs_height;
++    const size_t size = sizeof(AVHEVCCodingInfo) + 2 * n_cb + 2 * n_bs;
++    AVFrameSideData *sd = av_frame_new_side_data(f, AV_FRAME_DATA_HEVC_CODING_INFO, size);
++    AVHEVCCodingInfo *info;
++
++    if (!sd)
++        return AVERROR(ENOMEM);
++    info = (AVHEVCCodingInfo *)sd->data;
++    info->log2_min_cb = sps->log2_min_cb_size;
++    info->min_cb_w    = sps->min_cb_width;
++    info->min_cb_h    = sps->min_cb_height;
++    info->bs_w        = l->bs_width;
++    info->bs_h        = l->bs_height;
++    memcpy(av_hevc_coding_info_qp(info),   l->qp_y_tab,     n_cb);
++    memcpy(av_hevc_coding_info_skip(info), l->skip_flag,    n_cb);
++    memcpy(av_hevc_coding_info_bs_ver(info), l->vertical_bs,   n_bs);
++    memcpy(av_hevc_coding_info_bs_hor(info), l->horizontal_bs, n_bs);
++    return 0;
++}
++
+ static int hevc_frame_end(HEVCContext *s, HEVCLayerContext *l)
+ {
+     HEVCFrame *out = l->cur_frame;
+@@ -3494,6 +3522,12 @@ static int hevc_frame_end(HEVCContext *s, HEVCLayerContext *l)
+         av_assert1(ret >= 0);
+     }
+ 
++    if (s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) {
++        ret = hevc_export_coding_info(l, out->f);
++        if (ret < 0)
++            return ret;
++    }
++
+     if (s->avctx->hwaccel) {
+         ret = FF_HW_SIMPLE_CALL(s->avctx, end_frame);
+         if (ret < 0) {
+diff --git a/libavutil/frame.h b/libavutil/frame.h
+index 52adbc6..9532bfa 100644
+--- a/libavutil/frame.h
++++ b/libavutil/frame.h
+@@ -299,6 +299,13 @@ enum AVFrameSideDataType {
+      * libavutil/raw_color_params.h.
+      */
+     AV_FRAME_DATA_RAW_COLOR_PARAMS,
++
++    /**
++     * HEVC coding metadata per minimum coding block and per 4x4 deblocking edge (QP, skip flags,
++     * boundary strengths). The payload is an AVHEVCCodingInfo, see libavutil/hevc_coding_info.h.
++     * Exported by the HEVC decoder with AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS.
++     */
++    AV_FRAME_DATA_HEVC_CODING_INFO,
+ };
+ 
+ enum AVActiveFormatDescription {
+diff --git a/libavutil/hevc_coding_info.h b/libavutil/hevc_coding_info.h
+new file mode 100644
+index 0000000..bf09b5b
+--- /dev/null
++++ b/libavutil/hevc_coding_info.h
+@@ -0,0 +1,48 @@
++/*
++ * HEVC coding metadata exported as frame side data (AV_FRAME_DATA_HEVC_CODING_INFO).
++ *
++ * Added for Frame Booster (research patch on FFmpeg 9.0.2). Exported by libavcodec's HEVC decoder when the
++ * caller sets AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS.
++ *
++ * Payload layout (all arrays follow the header, in this order, no padding between them):
++ *   int8_t  qp[min_cb_w * min_cb_h];     QpY per minimum coding block, raster order (index y * min_cb_w + x)
++ *   uint8_t skip[min_cb_w * min_cb_h];   cu_skip_flag per minimum coding block, same indexing
++ *   uint8_t bs_ver[bs_w * bs_h];         deblocking boundary strength of vertical edges, 4x4 luma grid,
++ *                                        index y * bs_w + x, bs_w = (width >> 2) + 1 as in libavcodec
++ *   uint8_t bs_hor[bs_w * bs_h];         same for horizontal edges
++ * The grid is the one libavcodec uses internally; values are the decoder's own tables, copied at frame end.
++ */
++#ifndef AVUTIL_HEVC_CODING_INFO_H
++#define AVUTIL_HEVC_CODING_INFO_H
++
++#include <stdint.h>
++
++typedef struct AVHEVCCodingInfo {
++    int32_t log2_min_cb;   ///< log2 of the minimum coding block size in luma samples
++    int32_t min_cb_w;      ///< minimum coding blocks per row
++    int32_t min_cb_h;      ///< minimum coding block rows
++    int32_t bs_w;          ///< 4x4 boundary-strength grid width
++    int32_t bs_h;          ///< 4x4 boundary-strength grid height
++} AVHEVCCodingInfo;
++
++static inline int8_t *av_hevc_coding_info_qp(AVHEVCCodingInfo *i)
++{
++    return (int8_t *)(i + 1);
++}
++
++static inline uint8_t *av_hevc_coding_info_skip(AVHEVCCodingInfo *i)
++{
++    return (uint8_t *)(av_hevc_coding_info_qp(i) + (size_t)i->min_cb_w * i->min_cb_h);
++}
++
++static inline uint8_t *av_hevc_coding_info_bs_ver(AVHEVCCodingInfo *i)
++{
++    return av_hevc_coding_info_skip(i) + (size_t)i->min_cb_w * i->min_cb_h;
++}
++
++static inline uint8_t *av_hevc_coding_info_bs_hor(AVHEVCCodingInfo *i)
++{
++    return av_hevc_coding_info_bs_ver(i) + (size_t)i->bs_w * i->bs_h;
++}
++
++#endif /* AVUTIL_HEVC_CODING_INFO_H */
+diff --git a/libavutil/side_data.c b/libavutil/side_data.c
+index 762bc59..d88bdb1 100644
+--- a/libavutil/side_data.c
++++ b/libavutil/side_data.c
+@@ -61,7 +61,7 @@ static const AVSideDataDescriptor sd_props[] = {
+     [AV_FRAME_DATA_IAMF_MIX_GAIN_PARAM]         = { "IAMF Mix Gain Parameter Data" },
+     [AV_FRAME_DATA_IAMF_DEMIXING_INFO_PARAM]    = { "IAMF Demixing Info Parameter Data",            AV_SIDE_DATA_PROP_CHANNEL_DEPENDENT },
+     [AV_FRAME_DATA_IAMF_RECON_GAIN_INFO_PARAM]  = { "IAMF Recon Gain Info Parameter Data" },
+-    [AV_FRAME_DATA_RAW_COLOR_PARAMS]            = { "RAW camera color parameters",                  AV_SIDE_DATA_PROP_GLOBAL | AV_SIDE_DATA_PROP_COLOR_DEPENDENT },
++    [AV_FRAME_DATA_RAW_COLOR_PARAMS]            = { "RAW camera color parameters",                  AV_SIDE_DATA_PROP_GLOBAL | AV_SIDE_DATA_PROP_COLOR_DEPENDENT },    [AV_FRAME_DATA_HEVC_CODING_INFO]            = { "HEVC coding info", AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+ };
+ 
+ const AVSideDataDescriptor *av_frame_side_data_desc(enum AVFrameSideDataType type)
+-- 
+2.54.0 (Apple Git-157)
+

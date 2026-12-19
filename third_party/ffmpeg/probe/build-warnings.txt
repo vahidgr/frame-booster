@@ -1,0 +1,9 @@
+# Warning lines of build23.log (the build of the patched tree at commit 2cf0c40; every HEVC object recompiled from the committed source, 12 files; built after `touch libavcodec/hevc/*.c` and `make`): the build's own output, unedited.
+# Compiler warnings in HEVC code: none. The four lines are linker notices.
+$ grep -n warning build23.log
+15:ld: warning: -single_module is obsolete
+17:ld: warning: -single_module is obsolete
+19:ld: warning: -single_module is obsolete
+21:ld: warning: -single_module is obsolete
+$ grep -c '^CC.*libavcodec/hevc/' build23.log
+12

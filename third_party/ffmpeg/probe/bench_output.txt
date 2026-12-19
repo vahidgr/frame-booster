@@ -1,0 +1,17 @@
+# Export cost, single-threaded, input /Users/air/frame-booster/quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv, 2400 frames per run (probe/bench_export.c, run by probe/bench_run.sh).
+# Off and on runs interleaved; the first run of each setting is the warm-up and is excluded by bench_summary.py.
+# machine: Darwin arm64, Apple M5, 10 logical CPUs, 16 GiB RAM
+# library: patched FFmpeg 9.0.2 at commit 2cf0c40 (build23.log, patch series 0001-0011)
+# date: 2026-12-19T01:18:06Z
+run=0 export=0 frames=2400 seconds=6.633 fps=361.8
+run=0 export=1 frames=2400 seconds=7.612 fps=315.3
+run=0 export=0 frames=2400 seconds=6.707 fps=357.8
+run=0 export=1 frames=2400 seconds=7.651 fps=313.7
+run=0 export=0 frames=2400 seconds=6.738 fps=356.2
+run=0 export=1 frames=2400 seconds=7.667 fps=313.0
+run=0 export=0 frames=2400 seconds=6.716 fps=357.3
+run=0 export=1 frames=2400 seconds=7.668 fps=313.0
+run=0 export=0 frames=2400 seconds=6.738 fps=356.2
+run=0 export=1 frames=2400 seconds=7.682 fps=312.4
+run=0 export=0 frames=2400 seconds=6.757 fps=355.2
+run=0 export=1 frames=2400 seconds=7.696 fps=311.9

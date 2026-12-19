@@ -1,0 +1,69 @@
+From 3e178ebd0e3160211a3d6b19af1f55b782f4f7e6 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Fri, 18 Dec 2026 22:56:03 +0100
+Subject: [PATCH 08/11] Export-off behaviour unchanged: TU marker, its reset
+ and the output deferral run only when the export is requested
+
+---
+ libavcodec/hevc/hevcdec.c | 6 ++++--
+ libavcodec/hevc/hevcdec.h | 1 +
+ libavcodec/hevc/refs.c    | 7 ++++---
+ 3 files changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index dff8cce..bcf1625 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -1523,7 +1523,7 @@ static void set_deblocking_bypass(uint8_t *is_pcm, const HEVCSPS *sps,
+ static void hevc_mark_tu_log2(HEVCLayerContext *l, int x0, int y0, int log2_size)
+ {
+     const int n = 1 << log2_size;
+-    if (!l->tu_log2)
++    if (!l->export_tu || !l->tu_log2)
+         return;
+     for (int j = 0; j < n; j += 4)
+         for (int i = 0; i < n; i += 4) {
+@@ -3293,7 +3293,9 @@ static int hevc_frame_start(HEVCContext *s, HEVCLayerContext *l,
+     }
+ 
+     memset(l->horizontal_bs, 0, l->bs_width * l->bs_height);
+-    memset(l->tu_log2, 0, l->bs_width * l->bs_height);
++    l->export_tu = !!(s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS);
++    if (l->export_tu)
++        memset(l->tu_log2, 0, l->bs_width * l->bs_height);
+     memset(l->vertical_bs,   0, l->bs_width * l->bs_height);
+     memset(l->cbf_luma,      0, sps->min_tb_width * sps->min_tb_height);
+     memset(l->is_pcm,        0, (sps->min_pu_width + 1) * (sps->min_pu_height + 1));
+diff --git a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
+index a9052b4..09ccd2b 100644
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -482,6 +482,7 @@ typedef struct HEVCLayerContext {
+     uint8_t                *horizontal_bs;
+     uint8_t                *vertical_bs;
+     uint8_t                *tu_log2;   ///< log2 transform size per 4x4 luma block (research patch)
++    int                     export_tu; ///< set when the coding info is exported (research patch)
+ 
+     uint8_t                *sao_pixel_buffer_h[3];
+     uint8_t                *sao_pixel_buffer_v[3];
+diff --git a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
+index f4a7697..4a393fc 100644
+--- a/libavcodec/hevc/refs.c
++++ b/libavcodec/hevc/refs.c
+@@ -245,9 +245,10 @@ int ff_hevc_set_new_ref(HEVCContext *s, HEVCLayerContext *l, int poc)
+     else
+         ref->flags = HEVC_FRAME_FLAG_SHORT_REF;
+ 
+-    /* Only single-threaded decoding defers output (see ff_hevc_output_frames). Frame threads keep the
+-     * unpatched behaviour: setting the flag there stalls the DPB. */
+-    if (!(s->avctx->active_thread_type & FF_THREAD_FRAME))
++    /* Export requested and single-threaded: the frame is deferred until its frame-end (see
++     * ff_hevc_output_frames). Otherwise the decoder keeps the unpatched behaviour. */
++    if ((s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) &&
++        !(s->avctx->active_thread_type & FF_THREAD_FRAME))
+         ref->flags |= HEVC_FRAME_FLAG_DECODING;
+     ref->poc      = poc;
+     ref->f->crop_left   = l->sps->output_window.left_offset;
+-- 
+2.54.0 (Apple Git-157)
+
