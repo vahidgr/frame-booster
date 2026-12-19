@@ -1,0 +1,10 @@
+# quality-enhancement/tgv/tests/t1_model, clean stream S6 (x265 4.3, crf 28, rdoq-level 0, psy-rdoq 0, nr 0, no-tskip, one frame thread; source pristine_C_8bit.yuv = the master's first 4 s, yuv420p 8 bit)
+ALIGN mean squared error at offsets -1, 0, +1: 181.38 1.11 181.43 over 96 pictures PASS
+T1 frames=96 h_blocks=29391 h_coefficients=6029568 mismatches_outside_groups=0 flagged_groups=17854 flagged_failing=0 modifiable_unflagged_groups=18169 failing=0 PASS
+T2 category_H_coefficients_outside_box=0 PASS
+COST zero-level coefficients in category H: 5908796, candidate zeros with widened boxes: 193243 (3.27%)
+# same source, crf 22
+ALIGN mean squared error at offsets -1, 0, +1: 181.48 0.52 181.49 over 96 pictures PASS
+T1 frames=96 h_blocks=53152 h_coefficients=6833344 mismatches_outside_groups=0 flagged_groups=39652 flagged_failing=0 modifiable_unflagged_groups=31580 failing=0 PASS
+T2 category_H_coefficients_outside_box=0 PASS
+COST zero-level coefficients in category H: 6556041, candidate zeros with widened boxes: 334743 (5.11%)

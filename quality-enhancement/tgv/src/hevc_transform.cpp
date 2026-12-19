@@ -2,6 +2,7 @@
 #include "hevc_transform.h"
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <vector>
 
@@ -116,6 +117,23 @@ void inverse_transform(const int32_t *d, int n, bool dst, int bit_depth, int32_t
                 acc += static_cast<int64_t>(t[k * n + x]) * g[y * n + k];
             r[y * n + x] = static_cast<int32_t>((acc + round) >> bd_shift);
         }
+}
+
+std::vector<float> analysis_matrix(int n, bool dst)
+{
+    if (!dst && !dct_matrix(n))
+        return {};  // unsupported size
+    std::vector<float> m(dst ? 16 : static_cast<size_t>(n) * n);
+    if (dst) {
+        for (int i = 0; i < 16; i++)
+            m[i] = static_cast<float>(dst_matrix4()[i]) / 128.0f;
+        return m;
+    }
+    const double norm = 64.0 * std::sqrt(static_cast<double>(n));
+    const int32_t *t = dct_matrix(n);
+    for (int i = 0; i < n * n; i++)
+        m[i] = static_cast<float>(t[i] / norm);
+    return m;
 }
 
 }  // namespace tgv

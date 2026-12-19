@@ -18,7 +18,7 @@ The box sits around y_pre (p cancels in the centre). The box shape depends on si
 **f.** A fixed constant of x265's non-RDOQ quantiser, chosen by slice type:
 - I slices: 171/512 = 0.334
 - P and B slices: 85/512 = 0.166, intra CUs included
-Source: x265 `source/common/quant.cpp` line 467, verified at tags 4.1 and 4.2, unverified for 4.3. RDOQ is bypassed when rdoq-level is 0 (line 455); sign hiding at line 472.
+Source: x265 `source/common/quant.cpp` line 467 at tags 4.1 and 4.2; in the 4.3 release (e9b8812) the same expression is at line 497. RDOQ is bypassed when rdoq-level is 0 (line 485); sign hiding at line 509.
 f is valid only when the encoder settings are rdoq-level=0, nr-intra=0, nr-inter=0 and no-tskip. The engine reads these from the x265 SEI string in the packets. If the settings are unknown, use the union box: [−Δ/2, Δ) for nonzero levels (mirrored for negative), and ±Δ for zero levels.
 
 **Our streams (verified in SPS/PPS and SEI):** flat scaling lists, sign hiding on, transform skip off, transquant bypass off, cu_qp_delta on, WPP on, 10-bit, rdoq-level=0, psy-rdoq=0. The 1080p test file is x265 1.9; its f is unverified.
@@ -29,14 +29,14 @@ f is valid only when the encoder settings are rdoq-level=0, nr-intra=0, nr-inter
 - Header: version; width, height; bit depth; slice type (I or P/B); the PPS/SPS flags (sign hiding, scaling list, transform skip, transquant bypass).
 - `y_pre`: uint16 per luma sample.
 - `level`: int16 per luma sample, TU-aligned: coefficient (u, v) of the TU at (x0, y0) is stored at (x0+u, y0+v). Captured from `trans_coeff_level` in the residual-coding function, before the dequant multiply. The plane is cleared at `hevc_frame_start`.
-- `flags`: uint8 on the existing 4×4 bs grid. Bit 0: `sign_hidden` for that coefficient group. Bit 1: the CU has any coded residual (luma or chroma cbf), so its QP is certain.
+- `flags`: uint8 on the existing 4×4 bs grid. Bit 0: `sign_hidden` for that coefficient group, as the decoder evaluates it on the final levels. Bit 1: the CU has any coded residual (luma or chroma cbf), so its QP is certain. Bits 2–3 (patch 0014): the scan order (0 diagonal, 1 horizontal, 2 vertical) of the luma transform block covering the cell.
 - Debug only: int16 `resid` (r′ just before `add_residual`), for test T0c.
 
 **Size per frame (luma):** 720p ≈ 3.74 MB; 1080p ≈ 8.42 MB. The existing payload is 3,178,232 B at 1080p (measured) and 1,413,232 B at 720p (computed).
 
 **Inter frames.** The constraint holds exactly in inter frames: p is bit-identical in encoder and decoder, and u is never fed back to the decoder. The drift caveat in ROADMAPS section 5 does not apply. Blocks where x265 overrides rounding:
 - Skip CUs, whole-residual drops and null-cost-zeroed inter TUs (`encodeResAndCalcRdInterCU`: `cbf0Cost < costs.rdcost`; `estimateResidualQT`: `nullCostY < singleCostY`; seen on the GitHub mirror's master, unverified for 4.3): category S (measured box).
-- Sign hiding: in each group with `sign_hidden`, one level changed by ±1. Widen all 16 coefficient boxes by Δ on both sides.
+- Sign hiding (encoder side, x265 `signBitHidingHDQ`): in a group whose pre-change span (last minus first nonzero, in scan order) is at least 4, the encoder may change one level by ±1 to fix the parity. The change can zero a level of magnitude 1, which can shrink the span below 4 so that the decoder no longer flags the group. Groups flagged by the decoder: widen all 16 coefficient boxes by Δ on both sides. Unflagged groups that the encoder may have changed (group "MG", below): when sign hiding is on for the picture, an unflagged group with a nonzero level has candidate zeros at the positions q after the last decoded nonzero (scan order) with q − first ≥ 4 (first = the first decoded nonzero); each candidate gets a box of |c| < (1 + 1/256)Δ. A group with no candidate is not modifiable. Known limit: x265 can also zero the first nonzero coefficient of a group (quant.cpp lines 323 to 346); the model does not cover that case. T1 would report it as a mismatch outside the modifiable groups, and it did not occur on the two streams tested (crf 28 and crf 22).
 - RDOQ: absent in our streams. If present: ℓ ≠ 0 gives c − ℓΔ ∈ [−Δ/2, 3Δ/2), mirrored (unverified); ℓ = 0 gives category S.
 - CUs with no coded residual: x265 `checkDQP` resets their QP, so Δ is unknown: category S.
 - TUs with a y_pre sample at 0 or 2^B − 1 (possible clipping): category S.
@@ -116,8 +116,11 @@ Tests:
   - T0c: the C++ inverse residual equals the debug `resid` plane on every TU.
   - T0d: every cbf = 0 TU has all-zero levels.
 - T1 (model check, the go/no-go): re-quantise the pristine source, Quant(Fwd(x − p)), on category-H coefficients.
-  - Pass: 100% equal ℓ outside sign-hidden groups.
-  - In sign-hidden groups: at most 1 coefficient per group differs, by exactly 1.
+  - Group MG = a group flagged by the decoder, or an unflagged group with a candidate position (section 1, sign hiding). The model is the quantiser of the encoder applied to the forward coefficients (integer transform as x265 computes it).
+  - Pass: 100% equal ℓ outside MG groups.
+  - In MG groups: at most 1 coefficient per group differs, by exactly 1; in an unflagged MG group that coefficient must be a candidate position with decoded level 0 and model level ±1.
+  - Diagnostic T1b (instrumented encoder only): the model's levels equal the encoder's levels before sign hiding on 100% of coefficients, using the trace record whose forward coefficients equal ours.
+  - The thresholds (100%, at most one, exactly one) are unchanged. This corrects the group definition, approved by the owner on 2026-12-19.
   - Then on the restored u with ε = 0: at least 99.9% equal, and every mismatch within 1 code of a box edge.
 - T2: fraction of the source inside each category's box. H must be 100%. Set κ_S to the 99th percentile. The research's falsifier applies: under 90% inside ±Δ on non-skipped TUs stops the project.
 - T3 (synthetic, 1280×720, 10-bit): ramps of 0.05 to 2 codes/px, a radial ramp, stepped plates and a sharp rectangle; x265 `--qp 37`, rdoq-level 0. Pass:

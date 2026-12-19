@@ -1,0 +1,59 @@
+From 1b30896c8df6f7a2b72dfae4ee805a8426f49455 Mon Sep 17 00:00:00 2001
+From: Vahid Ghanbarpour <vahidgr@yahoo.com>
+Date: Sat, 19 Dec 2026 05:33:17 +0100
+Subject: [PATCH] Export the scan order of each coded luma transform block in
+ the pre-loop-filter flags (patch 0014)
+
+Bits 2-3 of the per-4x4 flag plane of AV_FRAME_DATA_HEVC_PRE_LF: the scan order (0 diagonal, 1 horizontal, 2 vertical)
+of the luma transform block covering the cell. The sign-hiding condition of the decoder is evaluated on the final levels;
+a model that must recover the encoder's pre-sign-hiding group needs the scan to find the coefficient positions in
+scan order. Bits 0 and 1 and the payload layout are unchanged.
+
+Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DyRvZAj5yoqik7kPL1fgHZ
+---
+ libavcodec/hevc/cabac.c | 13 +++++++++++++
+ libavutil/hevc_pre_lf.h |  4 ++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
+index 4ed4d83..29335bc 100644
+--- a/libavcodec/hevc/cabac.c
++++ b/libavcodec/hevc/cabac.c
+@@ -1036,6 +1036,19 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+                     pl->pre_lf_flags[by * pl->bs_width + bx] |= AV_HEVC_PRE_LF_FLAG_CODED;
+         }
+     }
++    /* research patch 0014: the scan order of the luma transform block, in bits 2-3 of each 4x4 flag cell */
++    if (c_idx == 0) {
++        const HEVCLayerContext *const pl = &s->layers[s->cur_layer];
++        if (pl->export_pre_lf) {
++            const int n4 = trafo_size >> 2;
++            int by, bx;
++            for (by = y0 >> 2; by < (y0 >> 2) + n4 && by < pl->bs_height; by++)
++                for (bx = x0 >> 2; bx < (x0 >> 2) + n4 && bx < pl->bs_width; bx++) {
++                    uint8_t *f = &pl->pre_lf_flags[by * pl->bs_width + bx];
++                    *f = (uint8_t)((*f & ~0x0C) | ((scan_idx & 3) << 2));
++                }
++        }
++    }
+     memset(coeffs, 0, trafo_size * trafo_size * sizeof(int16_t));
+ 
+     // Derive QP for dequant
+diff --git a/libavutil/hevc_pre_lf.h b/libavutil/hevc_pre_lf.h
+index d805330..6963698 100644
+--- a/libavutil/hevc_pre_lf.h
++++ b/libavutil/hevc_pre_lf.h
+@@ -39,5 +39,9 @@ typedef struct AVHEVCPreLFHeader {
+ #define AV_HEVC_PRE_LF_VERSION            1
+ #define AV_HEVC_PRE_LF_FLAG_SIGN_HIDDEN   1
+ #define AV_HEVC_PRE_LF_FLAG_CODED         2
++/* bits 2-3: the scan order (0 diagonal, 1 horizontal, 2 vertical) of the luma transform block covering the cell.
++ * Written only for luma transform blocks with coded residual (cbf_luma); other cells stay 0, which holds no levels. */
++#define AV_HEVC_PRE_LF_SCAN_SHIFT         2
++#define AV_HEVC_PRE_LF_SCAN_MASK          (3 << AV_HEVC_PRE_LF_SCAN_SHIFT)
+ 
+ #endif /* AVUTIL_HEVC_PRE_LF_H */
+-- 
+2.54.0 (Apple Git-157)
+

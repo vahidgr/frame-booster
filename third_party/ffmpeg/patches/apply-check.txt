@@ -33,3 +33,5 @@ Re-check with patch 0012 (scratch commit 1e67215): from the baseline ae2bc3f in 
 $ git am patches/*.patch   -> all 12 patches applied, exit 0 (last line: "Export the pre-loop-filter luma and the coefficient levels as side data (patch 0012)").
 
 Re-check with patch 0013 (scratch commit da63fea): from the baseline ae2bc3f, git am patches/*.patch applied all 13 patches, exit 0.
+
+Re-check with patch 0014 (scratch commit 1b30896): from the baseline ae2bc3f, git am patches/*.patch applied all 14 patches, exit 0.

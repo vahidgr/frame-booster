@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace tgv {
 
@@ -15,6 +16,10 @@ const int32_t* dct_matrix(int n);
 
 // 4-point DST-VII matrix (intra 4x4 luma), 16 entries.
 const int32_t* dst_matrix4();
+
+// Orthonormal analysis matrix M = T / (64 sqrt(N)) for the DCT, D / 128 for the 4-point DST: row k is basis k,
+// [k * N + n]. Forward transform C = M X M^T, inverse X = M^T C M (M is orthogonal).
+std::vector<float> analysis_matrix(int n, bool dst);
 
 // Scaling process for transform coefficients (8.6.2) with the flat scaling list (m = 16).
 // qp_prime = QpY + 6 * (bit_depth - 8). Result clipped to the 16-bit coefficient range.

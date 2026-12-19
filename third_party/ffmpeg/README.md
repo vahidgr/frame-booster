@@ -4,8 +4,8 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Repository state for the saved outputs: scratch commit da63fea (patches 0012 and 0013 on top of 2cf0c40), in the patched FFmpeg tree outside this repository. The
-`patches/` directory (0001 to 0013) is generated from that commit; patch 0011 is committed to this repository (38cbfe3, step 2 ALIGNED at round 36).
+Repository state for the saved outputs: scratch commit 1b30896 (patches 0012 to 0014 on top of 2cf0c40), in the patched FFmpeg tree outside this repository. The
+`patches/` directory (0001 to 0014) is generated from that commit; patch 0011 is committed to this repository (38cbfe3, step 2 ALIGNED at round 36).
 
 Status: step 2 was ALIGNED at round 11 (patches 0001 to 0009). Patch 0010 (reference POC per motion record) is ALIGNED at round 21 (historical repository commit 1c456ad). Patch 0011 (the luma coded-block
 flag plane, a payload change) is ALIGNED at round 36 and committed (38cbfe3). Step 3 checks the payload on six 4 s 720p x265 streams (A to F; G is a 0.2 s geometry probe; F has deeper transform trees) and the first 240
@@ -16,7 +16,7 @@ for the motion version; version 3 (the layout check at the skipped origin CUs, a
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
-Each patch contains source files only (no build outputs). Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all thirteen
+Each patch contains source files only (no build outputs). Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all fourteen
 apply cleanly to the 9.0.2 tarball.
 
 1. `0001` export QP, skip flags and boundary strengths as `AV_FRAME_DATA_HEVC_CODING_INFO`, gated by
@@ -53,6 +53,8 @@ apply cleanly to the 9.0.2 tarball.
 13. `0013` adds the debug option `export_resid` (needs `export_pre_lf`): the luma residual r' of each transform block,
    after the inverse transform and before the prediction is added, as a fourth plane after the flags (2 w h bytes, int16).
    The header field `resid_present` (formerly reserved) says whether the plane is present.
+14. `0014` writes the scan order of each coded luma transform block into bits 2-3 of the per-4x4 flag plane (0 diagonal,
+   1 horizontal, 2 vertical; `AV_HEVC_PRE_LF_SCAN_SHIFT`). Bits 0 and 1 and the payload layout are unchanged.
 
 Payload layout (the header is `libavutil/hevc_coding_info.h`, added by `0001`). Accessors are provided. Per frame, in this order:
 - header: log2 min CB, min CB grid, 4x4 grid, minimum PU grid (7 `int32`, 28 bytes);
@@ -124,6 +126,13 @@ no saved output. Not verified: category (e) of the inter zero-strength rule (no 
   mismatches, including 19,478 intra 4x4 DST blocks; no uncoded block has a level or residual. Output in
   `probe/t0c_output.txt`, with the transform unit checks in `quality-enhancement/tgv/tests/transform_test.cpp`.
   T0d (level-to-flag check) is not yet run.
+- Constraint model, milestone 3 (`quality-enhancement/tgv/tests/t1_model.cpp`, output `quality-enhancement/tgv/tests/t1_output.txt`):
+  T1 passes on two streams encoded from the same known source (crf 28: 0 mismatches outside the groups the encoder may
+  have changed; 0 failing flagged groups of 17,854; 0 failing modifiable unflagged groups of 18,169; crf 22: the same with
+  39,652, 31,580 groups). T2: 0 category-H coefficients outside their boxes. The cost of the candidate-zero rule is 3.27%
+  (crf 28) and 5.11% (crf 22) of the zero-level coefficients in category H. The earlier 43 unexplained coefficients were
+  x265's sign-bit hiding zeroing the last nonzero coefficient, where the decoder no longer flags the group (attribution by
+  the instrumented encoder trace, not in the repository).
 
 ## Decisions
 
