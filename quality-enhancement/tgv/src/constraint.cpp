@@ -22,6 +22,8 @@ int qp_at(const FramePacket &pk, int x, int y)
     return pk.qp[static_cast<size_t>(y >> pk.log2_min_cb) * pk.min_cb_w + (x >> pk.log2_min_cb)];
 }
 
+}  // namespace
+
 // Transform blocks from the 4x4 grid: raster scan, each uncovered cell starts a block of its recorded size.
 void enumerate_blocks(const FramePacket &pk, std::vector<TransformBlock> &out)
 {
@@ -54,6 +56,8 @@ void enumerate_blocks(const FramePacket &pk, std::vector<TransformBlock> &out)
             out.push_back(b);
         }
 }
+
+namespace {
 
 // Scan order of an S x S array (S = 1, 2, 4, 8): type 0 up-right diagonal, 1 horizontal, 2 vertical (6.5.3 to 6.5.5).
 std::vector<std::pair<int, int>> scan_order(int s, int type)
@@ -176,25 +180,61 @@ void forward(const std::vector<float> &m, int n, const std::vector<float> &x, st
         }
 }
 
-// Inverse: X = M^T C M.
-void inverse(const std::vector<float> &m, int n, const std::vector<float> &c, std::vector<float> &x, std::vector<float> &tmp)
+// Synthesis with the exact inverse (SPEC.md section 2): X = Minv C Minv^T. The analysis matrix is not exactly
+// orthogonal (max |M M^T - I| = 0.0029), so Minv is used rather than M^T: with M^T every projection would leak
+// about 0.3 % of |u - p| into the solution, and the iteration accumulates that leak.
+void synth(const std::vector<float> &minv, int n, const std::vector<float> &c, std::vector<float> &x, std::vector<float> &tmp)
 {
     tmp.assign(static_cast<size_t>(n) * n, 0.0f);
     x.assign(static_cast<size_t>(n) * n, 0.0f);
-    for (int i = 0; i < n; i++)                       // tmp = M^T C
+    for (int i = 0; i < n; i++)                       // tmp = Minv C
         for (int l = 0; l < n; l++) {
             float acc = 0.0f;
             for (int k = 0; k < n; k++)
-                acc += m[k * n + i] * c[k * n + l];
+                acc += minv[i * n + k] * c[k * n + l];
             tmp[i * n + l] = acc;
         }
-    for (int i = 0; i < n; i++)                       // x = tmp M
+    for (int i = 0; i < n; i++)                       // x = tmp Minv^T
         for (int j = 0; j < n; j++) {
             float acc = 0.0f;
             for (int l = 0; l < n; l++)
-                acc += tmp[i * n + l] * m[l * n + j];
+                acc += tmp[i * n + l] * minv[j * n + l];
             x[i * n + j] = acc;
         }
+}
+
+// Inverse of an n x n matrix by Gauss-Jordan elimination with partial pivoting, in double precision.
+std::vector<float> invert(const std::vector<float> &m, int n)
+{
+    std::vector<double> a(static_cast<size_t>(n) * 2 * n, 0.0);
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++)
+            a[static_cast<size_t>(i) * 2 * n + j] = m[i * n + j];
+        a[static_cast<size_t>(i) * 2 * n + n + i] = 1.0;
+    }
+    for (int col = 0; col < n; col++) {
+        int piv = col;
+        for (int r = col + 1; r < n; r++)
+            if (std::fabs(a[static_cast<size_t>(r) * 2 * n + col]) > std::fabs(a[static_cast<size_t>(piv) * 2 * n + col]))
+                piv = r;
+        for (int j = 0; j < 2 * n; j++)
+            std::swap(a[static_cast<size_t>(col) * 2 * n + j], a[static_cast<size_t>(piv) * 2 * n + j]);
+        const double d = a[static_cast<size_t>(col) * 2 * n + col];
+        for (int j = 0; j < 2 * n; j++)
+            a[static_cast<size_t>(col) * 2 * n + j] /= d;
+        for (int r = 0; r < n; r++) {
+            if (r == col)
+                continue;
+            const double f = a[static_cast<size_t>(r) * 2 * n + col];
+            for (int j = 0; j < 2 * n; j++)
+                a[static_cast<size_t>(r) * 2 * n + j] -= f * a[static_cast<size_t>(col) * 2 * n + j];
+        }
+    }
+    std::vector<float> inv(static_cast<size_t>(n) * n);
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            inv[i * n + j] = static_cast<float>(a[static_cast<size_t>(i) * 2 * n + n + j]);
+    return inv;
 }
 
 }  // namespace
@@ -239,7 +279,7 @@ ConstraintModel build_model(const FramePacket &pk, float eps)
             b.category = Category::S;
             continue;
         }
-        if (b.cbf || b.intra) {
+        if ((b.cbf || b.intra) && b.log2 <= 5) {  // coded blocks are at most 32 (64 is a skip coding unit)
             b.category = Category::H;
         } else {
             b.category = Category::S;
@@ -261,33 +301,80 @@ ConstraintModel build_model(const FramePacket &pk, float eps)
     return m;
 }
 
+namespace {
+
+// Analysis matrix M and its exact inverse of size n (DCT) or the 4 x 4 DST, built once per size.
+struct Basis {
+    std::vector<float> m, minv;
+};
+
+// The tables are filled on first use: call P_Q from one thread until they are built (the worker pool must build them first).
+const Basis &basis_cached(int n, bool dst)
+{
+    static Basis table[5];
+    static bool built[5] = {false, false, false, false, false};
+    const int idx = dst ? 4 : n == 4 ? 0 : n == 8 ? 1 : n == 16 ? 2 : 3;
+    if (!built[idx]) {
+        table[idx].m = analysis_matrix(n, dst);
+        table[idx].minv = invert(table[idx].m, n);
+        built[idx] = true;
+    }
+    return table[idx];
+}
+
+}  // namespace
+
 void project(const ConstraintModel &m, const std::vector<float> &u, std::vector<float> &out)
 {
     out = u;
+    std::vector<float> x, c, tmp, xr;  // scratch, reused across blocks
     for (const TransformBlock &b : m.blocks) {
-        if (b.category != Category::H)
-            continue;
-        const int N = 1 << b.log2;
-        const bool dst = b.dst;
-        const std::vector<float> M = analysis_matrix(N, dst);
-        std::vector<float> x(static_cast<size_t>(N) * N), c, tmp, xr;
-        for (int v = 0; v < N; v++)
-            for (int k = 0; k < N; k++) {
-                const size_t i = static_cast<size_t>(b.y0 + v) * m.width + (b.x0 + k);
-                x[v * N + k] = u[i] - m.p[i];
-            }
-        forward(M, N, x, c, tmp);
-        for (int v = 0; v < N; v++)
-            for (int k = 0; k < N; k++) {
-                const size_t i = static_cast<size_t>(b.y0 + v) * m.width + (b.x0 + k);
-                c[v * N + k] = std::min(std::max(c[v * N + k], m.lo[i]), m.hi[i]);
-            }
-        inverse(M, N, c, xr, tmp);
-        for (int v = 0; v < N; v++)
-            for (int k = 0; k < N; k++) {
-                const size_t i = static_cast<size_t>(b.y0 + v) * m.width + (b.x0 + k);
-                out[i] = m.p[i] + xr[v * N + k];
-            }
+        if (b.category == Category::H) {
+            const int N = 1 << b.log2;
+            const Basis &B = basis_cached(N, b.dst);
+            x.resize(static_cast<size_t>(N) * N);
+            for (int v = 0; v < N; v++)
+                for (int k = 0; k < N; k++) {
+                    const size_t i = static_cast<size_t>(b.y0 + v) * m.width + (b.x0 + k);
+                    x[v * N + k] = u[i] - m.p[i];
+                }
+            forward(B.m, N, x, c, tmp);
+            for (int v = 0; v < N; v++)
+                for (int k = 0; k < N; k++) {
+                    const size_t i = static_cast<size_t>(b.y0 + v) * m.width + (b.x0 + k);
+                    c[v * N + k] = std::min(std::max(c[v * N + k], m.lo[i]), m.hi[i]);
+                }
+            synth(B.minv, N, c, xr, tmp);
+            for (int v = 0; v < N; v++)
+                for (int k = 0; k < N; k++) {
+                    const size_t i = static_cast<size_t>(b.y0 + v) * m.width + (b.x0 + k);
+                    out[i] = m.p[i] + xr[v * N + k];
+                }
+        } else if (b.category == Category::S) {
+            // Tiles of at most 32 x 32 (skip coding units are tiled); the box is symmetric around zero.
+            const int N = 1 << b.log2;
+            const int t = std::min(N, 32);
+            const float bound = kKappaS * quant_step(b.qp, m.bit_depth);
+            const Basis &B = basis_cached(t, b.dst && t == 4);
+            for (int ty = 0; ty < N; ty += t)
+                for (int tx = 0; tx < N; tx += t) {
+                    x.resize(static_cast<size_t>(t) * t);
+                    for (int v = 0; v < t; v++)
+                        for (int k = 0; k < t; k++) {
+                            const size_t i = static_cast<size_t>(b.y0 + ty + v) * m.width + (b.x0 + tx + k);
+                            x[v * t + k] = u[i] - m.p[i];
+                        }
+                    forward(B.m, t, x, c, tmp);
+                    for (float &cv : c)
+                        cv = std::min(std::max(cv, -bound), bound);
+                    synth(B.minv, t, c, xr, tmp);
+                    for (int v = 0; v < t; v++)
+                        for (int k = 0; k < t; k++) {
+                            const size_t i = static_cast<size_t>(b.y0 + ty + v) * m.width + (b.x0 + tx + k);
+                            out[i] = m.p[i] + xr[v * t + k];
+                        }
+                }
+        }
     }
 }
 

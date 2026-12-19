@@ -15,4 +15,8 @@ c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/transform_test" "$HERE/transform_test.
 c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/tgv_test" "$HERE/tgv_test.cpp" "$SRC/tgv_solver.cpp"
 c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/t1_model" "$HERE/t1_model.cpp" "$SRC/constraint.cpp" "$SRC/frame_packet.cpp" "$SRC/hevc_transform.cpp" $LIBS
 c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -o "$OUT/qe_score_check" "$HERE/qe_score_check.cpp" "$SRC/qe_score.cpp"
-echo "built t0_pre_lf, t0c_residual, transform_test, tgv_test, t1_model, qe_score_check in $OUT"
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/residual_test" "$HERE/residual_test.cpp" "$SRC/decoder_source.cpp" "$SRC/residual.cpp" "$SRC/constraint.cpp" "$SRC/frame_packet.cpp" "$SRC/hevc_transform.cpp" $LIBS
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/projection_test" "$HERE/projection_test.cpp" "$SRC/decoder_source.cpp" "$SRC/residual.cpp" "$SRC/constraint.cpp" "$SRC/frame_packet.cpp" "$SRC/hevc_transform.cpp" $LIBS
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/dither_test" "$HERE/dither_test.cpp" "$SRC/dither.cpp"
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/tgv-restore" "$SRC/tgv_cli.cpp" "$SRC/decoder_source.cpp" "$SRC/residual.cpp" "$SRC/restore.cpp" "$SRC/dither.cpp" "$SRC/constraint.cpp" "$SRC/frame_packet.cpp" "$SRC/hevc_transform.cpp" "$SRC/tgv_solver.cpp" $LIBS
+echo "built t0_pre_lf, t0c_residual, transform_test, tgv_test, t1_model, qe_score_check, residual_test, projection_test, dither_test, tgv-restore in $OUT"

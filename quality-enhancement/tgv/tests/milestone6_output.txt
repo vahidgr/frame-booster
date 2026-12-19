@@ -1,0 +1,35 @@
+# Milestone 6 outputs (tests/build_tests.sh build; inputs: gate work files DA.mkv (degraded 440 kb/s, 720p, 10-bit) and PA.yuv (pristine))
+
+## checks (tests/build_tests.sh build, after the review fixes)
+tgv_test PASS (0 failing checks)
+dither table=4096 distinct=4096 in_range=1 deterministic=1 ramp_mean_in=155.0500 ramp_mean_out=155.0513 PASS
+residual pictures=10 samples=9216000 nonzero=849817 mismatches=0 PASS
+projection h_coefficients=15104 max_outside_box=1.92e-05 idempotent_max_change=6.1e-05 mean_move_of_decoded=0.0010 PASS
+PASS transform checks: 0 failure(s)
+
+## T1/T2 regression (milestone 3 stream S6; run after the review fixes)
+# T1 frames=96 h_blocks=29391 h_coefficients=6029568 mismatches_outside_groups=0 flagged_groups=17854 flagged_failing=0 modifiable_unflagged_groups=18169 failing=0 PASS
+# T2 category_H_coefficients_outside_box=0 PASS
+
+## tgv-restore, first 12 pictures of DA.mkv, spec defaults (alpha1 = 1, beta = 2, 300 iterations, eps = 1, kappa_S = 1)
+# picture decoded_dB restored_dB change_dB
+picture  0  decoded 48.87 dB  restored 43.01 dB  change -5.86
+picture  1  decoded 46.92 dB  restored 38.33 dB  change -8.59
+picture  2  decoded 45.38 dB  restored 38.37 dB  change -7.01
+picture  3  decoded 47.33 dB  restored 40.10 dB  change -7.23
+picture  4  decoded 45.66 dB  restored 38.53 dB  change -7.12
+picture  5  decoded 46.84 dB  restored 38.88 dB  change -7.97
+picture  6  decoded 47.77 dB  restored 40.60 dB  change -7.17
+picture  7  decoded 46.39 dB  restored 40.45 dB  change -5.94
+picture  8  decoded 45.75 dB  restored 38.12 dB  change -7.63
+picture  9  decoded 46.00 dB  restored 39.23 dB  change -6.77
+picture 10  decoded 44.81 dB  restored 37.78 dB  change -7.03
+picture 11  decoded 45.91 dB  restored 40.09 dB  change -5.82
+mean decoded 46.47 restored 39.46
+
+## diagnostics on picture 0 (PSNR against the pristine; scratch programs, not in the repository)
+warm start P_Q(decoded): moves the decoded luma by 0.012 codes on average (identity; 48.87 dB) with the Minv synthesis.
+With the earlier transpose synthesis the warm start drifted: alpha1 0.001 gave 42.35 dB; with Minv it gives 48.92 dB (20 iterations).
+alpha1 sweep at 300 iterations (beta = 2): 1 -> 43.02, 0.1 -> 43.44, 0.01 -> 45.32, 0.001 -> 48.92 (early stop).
+iteration sweep at alpha1 = 1: 50 -> 43.15, 150 -> 42.97, 300 -> 43.02, 1000 -> 43.21 (rms 0.25 -> 0.025 code).
+beta sweep at 300 iterations (alpha1 = 1): 0.25 -> 43.81, 0.5 -> 43.65, 2 -> 43.02, 8 -> 42.93.

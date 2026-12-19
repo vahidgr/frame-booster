@@ -42,11 +42,18 @@ struct ConstraintModel {
 // Quantiser step Delta in codes (exact dequantisation step, 8.6.2 with the flat list).
 float quant_step(int qp, int bit_depth);
 
+// Transform blocks of the picture (luma), in the order of the coding info. Used by the residual and the model.
+void enumerate_blocks(const FramePacket &pk, std::vector<TransformBlock> &out);
+
+// kappa_S of SPEC.md section 2 (category S: |c| <= kappa_S * Delta on 32 x 32 tiles). Unverified; T2 measures it.
+constexpr float kKappaS = 1.0f;
+
 // Builds the model for one picture. eps is the forward-transform tolerance in codes (1.0 in SPEC.md).
 ConstraintModel build_model(const FramePacket &pk, float eps);
 
-// Projection P_Q: for every category H block, u <- p + M^T clamp(M (u - p) M^T, lo, hi) M. Other samples unchanged.
-// u and out are width * height floats (out may alias nothing).
+// Projection P_Q: for every category H block, u <- p + M^-1 clamp(M (u - p) M^T, lo, hi) M^-T; for every category S
+// block, the same on 32 x 32 tiles with the symmetric box |c| <= kappa_S * Delta (Delta from the block QP). Other
+// samples unchanged. u and out are width * height floats (out may alias nothing).
 void project(const ConstraintModel &m, const std::vector<float> &u, std::vector<float> &out);
 
 }  // namespace tgv
