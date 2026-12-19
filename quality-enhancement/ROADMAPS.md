@@ -131,6 +131,13 @@ and VMAF NEG +0.3 to +1.
 
 ## 5. Roadmap 3: TGV² decompression with a true quantisation constraint
 
+Status (Opus implementation spec, `quality-enhancement/tgv/SPEC.md`, branch tgv-restoration): this is the method to
+implement, in C++ on the patched libavcodec. Three corrections to the text below: (1) the constraint box is lopsided
+and depends on the sign of each coded level (dead zone f by slice type, from x265's quantiser: 1/3 in I slices, 1/6 in P and B slices, intra CUs included), so the signed
+levels must be exported, not only the zero flags; (2) the projection runs every iteration, not every 5; (3) the bounds
+hold in inter frames, because prediction is bit-identical in encoder and decoder. The one-day test in this section is
+replaced by the tests T0 to T5 of SPEC.md section 4. The Python gate of section 9 is superseded by the C++ gate in SPEC.md.
+
 Mathematical core: min_u TGV²_α(u) subject to u ∈ Q, where
 - TGV²(u) = min_w α₁‖∇u − w‖₁ + α₀‖ε(w)‖₁ (favours piecewise-affine images, so gradients survive);
 - Q = {u : |T_TU(u_pre − p) − ℓ·Qstep| ≤ Qstep/2 per coefficient}, with the real HEVC integer DCT or DST per TU,
