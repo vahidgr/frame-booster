@@ -1,0 +1,8 @@
+== sweep_A
+qe_score_check PASS
+== full_A
+qe_score_check PASS
+== full_B
+qe_score_check PASS
+== full_C
+qe_score_check PASS
