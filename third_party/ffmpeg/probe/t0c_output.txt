@@ -1,0 +1,18 @@
+# quality-enhancement/tgv/tests/transform_test (C++, exact matrices including DST-VII, orthogonality, DC, scaling)
+PASS 4-point DCT equals the spec matrix
+PASS 8-point DCT row 1 equals the spec values
+PASS DCT-4 analysis matrix orthogonal (max error 0.00085 <= 0.0029)
+PASS DCT-8 analysis matrix orthogonal (max error 0.00153 <= 0.0029)
+PASS DCT-16 analysis matrix orthogonal (max error 0.00287 <= 0.0029)
+PASS DCT-32 analysis matrix orthogonal (max error 0.00287 <= 0.0029)
+PASS DST-4 analysis matrix orthogonal (max error 0.00269 <= 0.0027)
+PASS DST-VII 4x4 equals the spec matrix
+PASS DC block is flat for N=4
+PASS DC block is flat for N=8
+PASS DC block is flat for N=16
+PASS DC block is flat for N=32
+PASS scaling of level 1 at qP 4, N 4, 10 bit gives 8
+PASS scaling of level -1 is -8 (arithmetic shift of the negative product)
+PASS transform checks: 0 failure(s)
+# quality-enhancement/tgv/tests/t0c_residual on stream C (x265 4.3, deblocking and SAO on)
+T0c frames=96 transform_blocks=154752 coded_blocks=57893 dst_4x4=19478 inter_blocks=106599 samples=9731360 mismatches=0 uncoded_nonzero=0 frames_without_side_data=0 bad_blocks=0 PASS

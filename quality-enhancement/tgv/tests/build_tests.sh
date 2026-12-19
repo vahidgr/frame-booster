@@ -1,0 +1,15 @@
+#!/bin/sh
+# Builds the TGV milestone tests against the patched libavcodec (third_party/ffmpeg).
+# usage: build_tests.sh OUTPUT_DIR
+# PKG_CONFIG_PATH defaults to the patched install (see third_party/ffmpeg/README.md).
+set -e
+OUT=${1:-"${TMPDIR:-/tmp}"}
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC="$HERE/../src"
+PKG_CONFIG_PATH=${PKG_CONFIG_PATH:-/private/tmp/claude-501/work/ffmpeg/install/lib/pkgconfig}
+export PKG_CONFIG_PATH
+LIBS=$(pkg-config --cflags --libs libavcodec libavformat libavutil)
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/t0_pre_lf" "$HERE/t0_pre_lf.cpp" $LIBS
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/t0c_residual" "$HERE/t0c_residual.cpp" "$SRC/hevc_transform.cpp" $LIBS
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/transform_test" "$HERE/transform_test.cpp" "$SRC/hevc_transform.cpp"
+echo "built t0_pre_lf, t0c_residual, transform_test in $OUT"

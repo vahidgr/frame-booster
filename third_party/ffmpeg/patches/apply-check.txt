@@ -31,3 +31,5 @@ $ git log --oneline | wc -l
 
 Re-check with patch 0012 (scratch commit 1e67215): from the baseline ae2bc3f in a temporary worktree,
 $ git am patches/*.patch   -> all 12 patches applied, exit 0 (last line: "Export the pre-loop-filter luma and the coefficient levels as side data (patch 0012)").
+
+Re-check with patch 0013 (scratch commit da63fea): from the baseline ae2bc3f, git am patches/*.patch applied all 13 patches, exit 0.
