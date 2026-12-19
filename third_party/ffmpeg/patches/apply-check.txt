@@ -28,3 +28,6 @@ a3e199f Review fixes: motion field and TU plane in the payload, robust flag clea
 897fa95 baseline
 $ git log --oneline | wc -l
       12
+
+Re-check with patch 0012 (scratch commit 1e67215): from the baseline ae2bc3f in a temporary worktree,
+$ git am patches/*.patch   -> all 12 patches applied, exit 0 (last line: "Export the pre-loop-filter luma and the coefficient levels as side data (patch 0012)").

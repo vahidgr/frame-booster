@@ -1,0 +1,425 @@
+From 1e67215e3aa15a109373d8feabb48f4967f46606 Mon Sep 17 00:00:00 2001
+From: Vahid Ghanbarpour <vahidgr@yahoo.com>
+Date: Sat, 19 Dec 2026 04:34:54 +0100
+Subject: [PATCH] Export the pre-loop-filter luma and the coefficient levels as
+ side data (patch 0012)
+
+New side-data type AV_FRAME_DATA_HEVC_PRE_LF (libavutil/hevc_pre_lf.h), exported when the
+private decoder option export_pre_lf is set. Per picture: the luma before deblocking and SAO
+(copied per CTB at decode time, before the loop filters run on it), the signed luma coefficient
+levels stored TU-aligned, and a per-4x4 flag plane (bit 0 sign hiding, bit 1 coded residual in
+the coding unit). Off by default: export-off decoding has no new allocation or copy.
+
+The frame is deferred until its frame end when the export is on, as for the coding-info export,
+so the side data is present on the returned frame. Single-threaded only; frame and slice threads
+are refused at decoder setup.
+
+Verified with quality-enhancement/tgv/tests/t0_pre_lf.cpp: T0a (I pictures of a filtered stream
+equal a decode with the loop filters skipped, 0 mismatches, with a control showing 683,810 filtered
+differences), T0b (a stream without deblocking and SAO: exported pre-filter luma equals the output
+on all 96 pictures, 0 mismatches).
+
+Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DyRvZAj5yoqik7kPL1fgHZ
+---
+ libavcodec/hevc/cabac.c   |  24 +++++++++
+ libavcodec/hevc/hevcdec.c | 109 +++++++++++++++++++++++++++++++++++++-
+ libavcodec/hevc/hevcdec.h |  12 +++++
+ libavcodec/hevc/refs.c    |   5 +-
+ libavutil/Makefile        |   1 +
+ libavutil/frame.h         |   6 +++
+ libavutil/hevc_pre_lf.h   |  41 ++++++++++++++
+ libavutil/side_data.c     |   1 +
+ 8 files changed, 196 insertions(+), 3 deletions(-)
+ create mode 100644 libavutil/hevc_pre_lf.h
+
+diff --git a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
+index f6bde30..31fd51c 100644
+--- a/libavcodec/hevc/cabac.c
++++ b/libavcodec/hevc/cabac.c
+@@ -23,6 +23,7 @@
+ 
+ #include "libavutil/attributes.h"
+ #include "libavutil/common.h"
++#include "libavutil/hevc_pre_lf.h"
+ 
+ #include "libavcodec/cabac_functions.h"
+ #include "data.h"
+@@ -990,6 +991,7 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+     } while (0)
+     const HEVCContext *const s = lc->parent;
+     const HEVCSPS   *const sps = pps->sps;
++
+     int transform_skip_flag = 0;
+ 
+     int last_significant_coeff_x, last_significant_coeff_y;
+@@ -1022,6 +1024,18 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+     int pred_mode_intra = (c_idx == 0) ? lc->tu.intra_pred_mode :
+                                          lc->tu.intra_pred_mode_c;
+ 
++    /* research patch 0012: the coding unit has a coded residual, so its QP is known */
++    {
++        const HEVCLayerContext *const pl = &s->layers[s->cur_layer];
++        if (pl->export_pre_lf) {
++            const int cb = 1 << lc->cu.log2_size;
++            const int bx0 = lc->cu.x >> 2, by0 = lc->cu.y >> 2;
++            int bx, by;
++            for (by = by0; by < by0 + (cb >> 2) && by < pl->bs_height; by++)
++                for (bx = bx0; bx < bx0 + (cb >> 2) && bx < pl->bs_width; bx++)
++                    pl->pre_lf_flags[by * pl->bs_width + bx] |= AV_HEVC_PRE_LF_FLAG_CODED;
++        }
++    }
+     memset(coeffs, 0, trafo_size * trafo_size * sizeof(int16_t));
+ 
+     // Derive QP for dequant
+@@ -1408,6 +1422,16 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+                 if (coeff_sign_flag >> 15)
+                     trans_coeff_level = -trans_coeff_level;
+                 coeff_sign_flag <<= 1;
++                if (c_idx == 0) {
++                    /* research patch 0012: the signed level before dequantisation, TU-aligned */
++                    const HEVCLayerContext *const pl = &s->layers[s->cur_layer];
++                    if (pl->export_pre_lf) {
++                        const int px = x0 + x_c, py = y0 + y_c;
++                        pl->pre_lf_level[(size_t)py * sps->width + px] = av_clip_int16(trans_coeff_level);
++                        if (pps->sign_data_hiding_flag && sign_hidden)
++                            pl->pre_lf_flags[(py >> 2) * pl->bs_width + (px >> 2)] |= AV_HEVC_PRE_LF_FLAG_SIGN_HIDDEN;
++                    }
++                }
+                 if(!lc->cu.cu_transquant_bypass_flag) {
+                     if (sps->scaling_list_enabled && !(transform_skip_flag && log2_trafo_size > 2)) {
+                         if(y_c || x_c || log2_trafo_size < 4) {
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index a3c0f27..93878e4 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -33,6 +33,7 @@
+ #include "libavutil/container_fifo.h"
+ #include "libavutil/film_grain_params.h"
+ #include "libavutil/hevc_coding_info.h"
++#include "libavutil/hevc_pre_lf.h"
+ #include "libavutil/internal.h"
+ #include "libavutil/md5.h"
+ #include "libavutil/mem.h"
+@@ -91,6 +92,10 @@ static void pic_arrays_free(HEVCLayerContext *l)
+     av_freep(&l->filter_slice_edges);
+ 
+     av_freep(&l->tu_log2);
++    av_freep(&l->pre_lf_y);
++    av_freep(&l->pre_lf_level);
++    av_freep(&l->pre_lf_flags);
++    l->pre_lf_size = l->pre_lf_bs_size = 0;
+     av_freep(&l->horizontal_bs);
+     av_freep(&l->vertical_bs);
+ 
+@@ -2441,6 +2446,7 @@ static int hls_coding_unit(HEVCLocalContext *lc, const HEVCContext *s,
+ 
+     lc->cu.x                = x0;
+     lc->cu.y                = y0;
++    lc->cu.log2_size       = log2_cb_size;
+     lc->cu.pred_mode        = MODE_INTRA;
+     lc->cu.part_mode        = PART_2Nx2N;
+     lc->cu.intra_split_flag = 0;
+@@ -2757,6 +2763,30 @@ static void hls_decode_neighbour(HEVCLocalContext *lc,
+     lc->ctb_up_left_flag = ((x_ctb > 0) && (y_ctb > 0)  && (ctb_addr_in_slice-1 >= sps->ctb_width) && (pps->tile_id[ctb_addr_ts] == pps->tile_id[pps->ctb_addr_rs_to_ts[ctb_addr_rs-1 - sps->ctb_width]]));
+ }
+ 
++/* Research patch 0012: copy one CTB of the reconstructed luma, before deblocking and SAO touch it. */
++static void hevc_pre_lf_copy_ctb(const HEVCLayerContext *l, const HEVCSPS *sps,
++                                 int x0, int y0, int size)
++{
++    const AVFrame *f = l->cur_frame->f;
++    const int w = FFMIN(size, sps->width - x0);
++    const int h = FFMIN(size, sps->height - y0);
++    int x, y;
++
++    for (y = 0; y < h; y++) {
++        const uint8_t *src = f->data[0] + (ptrdiff_t)(y0 + y) * f->linesize[0];
++        uint16_t *dst = l->pre_lf_y + (size_t)(y0 + y) * sps->width + x0;
++        if (sps->bit_depth > 8) {
++            const uint16_t *s16 = (const uint16_t *)src + x0;
++            for (x = 0; x < w; x++)
++                dst[x] = s16[x];
++        } else {
++            const uint8_t *s8 = src + x0;
++            for (x = 0; x < w; x++)
++                dst[x] = s8[x];
++        }
++    }
++}
++
+ static int hls_decode_entry(HEVCContext *s, GetBitContext *gb)
+ {
+     HEVCLocalContext *const lc = &s->local_ctx[0];
+@@ -2772,6 +2802,13 @@ static int hls_decode_entry(HEVCContext *s, GetBitContext *gb)
+     int ctb_addr_ts = pps->ctb_addr_rs_to_ts[s->sh.slice_ctb_addr_rs];
+     int ret;
+ 
++    if (l->export_pre_lf) {
++        l->pre_lf_intra      &= (s->sh.slice_type == HEVC_SLICE_I);
++        l->pre_lf_sign_hiding = pps->sign_data_hiding_flag;
++        l->pre_lf_transform_skip = pps->transform_skip_enabled_flag;
++        l->pre_lf_transquant = pps->transquant_bypass_enable_flag;
++    }
++
+     while (more_data && ctb_addr_ts < sps->ctb_size) {
+         int ctb_addr_rs = pps->ctb_addr_ts_to_rs[ctb_addr_ts];
+ 
+@@ -2800,6 +2837,8 @@ static int hls_decode_entry(HEVCContext *s, GetBitContext *gb)
+ 
+ 
+         ctb_addr_ts++;
++        if (l->export_pre_lf)
++            hevc_pre_lf_copy_ctb(l, sps, x_ctb, y_ctb, ctb_size);
+         ff_hevc_save_states(lc, pps, ctb_addr_ts);
+         ff_hevc_hls_filters(lc, l, pps, x_ctb, y_ctb, ctb_size);
+     }
+@@ -3292,6 +3331,33 @@ static int hevc_frame_start(HEVCContext *s, HEVCLayerContext *l,
+         }
+     }
+ 
++    l->export_pre_lf = s->export_pre_lf;
++    if (l->export_pre_lf) {
++        /* research patch 0012: allocated only when requested; export-off decoding has no new allocation */
++        const size_t n  = (size_t)l->sps->width * l->sps->height;
++        const size_t nb = (size_t)l->bs_width * l->bs_height;
++        if (!l->pre_lf_y || !l->pre_lf_level || !l->pre_lf_flags ||
++            l->pre_lf_size != n || l->pre_lf_bs_size != nb) {
++            av_freep(&l->pre_lf_y);
++            av_freep(&l->pre_lf_level);
++            av_freep(&l->pre_lf_flags);
++            l->pre_lf_y     = av_calloc(n, sizeof(*l->pre_lf_y));
++            l->pre_lf_level = av_calloc(n, sizeof(*l->pre_lf_level));
++            l->pre_lf_flags = av_calloc(nb, sizeof(*l->pre_lf_flags));
++            if (!l->pre_lf_y || !l->pre_lf_level || !l->pre_lf_flags) {
++                av_freep(&l->pre_lf_y);
++                av_freep(&l->pre_lf_level);
++                av_freep(&l->pre_lf_flags);
++                l->pre_lf_size = l->pre_lf_bs_size = 0;
++                return AVERROR(ENOMEM);
++            }
++            l->pre_lf_size    = n;
++            l->pre_lf_bs_size = nb;
++        }
++        memset(l->pre_lf_level, 0, n * sizeof(*l->pre_lf_level));
++        memset(l->pre_lf_flags, 0, nb);
++        l->pre_lf_intra = 1;
++    }
+     memset(l->horizontal_bs, 0, l->bs_width * l->bs_height);
+     l->export_tu = !!(s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS);
+     if (l->export_tu) {
+@@ -3525,6 +3591,37 @@ static int32_t export_ref_poc(const HEVCFrame *out, int x, int y, int list, int
+ }
+ 
+ /* Copy the decoder's per-frame coding tables into frame side data (research patch, see third_party/ffmpeg). */
++/* Research patch 0012: the pre-loop-filter picture and levels, as frame side data. */
++static int hevc_export_pre_lf(const HEVCLayerContext *l, const HEVCFrame *out)
++{
++    const HEVCSPS *sps = l->sps;
++    const size_t n  = (size_t)sps->width * sps->height;
++    const size_t nb = (size_t)l->bs_width * l->bs_height;
++    const size_t size = sizeof(AVHEVCPreLFHeader) + 4 * n + nb;
++    AVFrameSideData *sd = av_frame_new_side_data(out->f, AV_FRAME_DATA_HEVC_PRE_LF, size);
++    AVHEVCPreLFHeader *h;
++
++    if (!sd)
++        return AVERROR(ENOMEM);
++    h = (AVHEVCPreLFHeader *)sd->data;
++    h->version     = AV_HEVC_PRE_LF_VERSION;
++    h->width       = sps->width;
++    h->height      = sps->height;
++    h->bit_depth   = sps->bit_depth;
++    h->slice_intra = l->pre_lf_intra;
++    h->sign_hiding = l->pre_lf_sign_hiding;
++    h->bs_w        = l->bs_width;
++    h->bs_h        = l->bs_height;
++    h->scaling_list    = sps->scaling_list_enabled;
++    h->transform_skip  = l->pre_lf_transform_skip;
++    h->transquant_bypass = l->pre_lf_transquant;
++    h->reserved        = 0;
++    memcpy(sd->data + sizeof(*h), l->pre_lf_y, 2 * n);
++    memcpy(sd->data + sizeof(*h) + 2 * n, l->pre_lf_level, 2 * n);
++    memcpy(sd->data + sizeof(*h) + 4 * n, l->pre_lf_flags, nb);
++    return 0;
++}
++
+ static int hevc_export_coding_info(const HEVCLayerContext *l, const HEVCFrame *out)
+ {
+     const HEVCSPS *sps = l->sps;
+@@ -3602,6 +3699,13 @@ static int hevc_frame_end(HEVCContext *s, HEVCLayerContext *l)
+         av_assert1(ret >= 0);
+     }
+ 
++    if (l->export_pre_lf) {
++        ret = hevc_export_pre_lf(l, out);
++        if (ret < 0) {
++            out->flags &= ~HEVC_FRAME_FLAG_DECODING;
++            return ret;
++        }
++    }
+     if (s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) {
+         ret = hevc_export_coding_info(l, out);
+         if (ret < 0) {
+@@ -4284,7 +4388,8 @@ static av_cold int hevc_decode_init(AVCodecContext *avctx)
+ 
+     /* Research patch: frame or slice threads would return frames without the coding info (see third_party/ffmpeg).
+      * Refuse loudly instead of returning incomplete data silently. */
+-    if ((avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) &&
++    if (((avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) ||
++         ((HEVCContext *)avctx->priv_data)->export_pre_lf) &&
+         (avctx->active_thread_type & (FF_THREAD_FRAME | FF_THREAD_SLICE))) {
+         av_log(avctx, AV_LOG_ERROR, "HEVC coding info export requires single-threaded decoding (thread_count=1).\n");
+         return AVERROR(EINVAL);
+@@ -4341,6 +4446,8 @@ static av_cold void hevc_decode_flush(AVCodecContext *avctx)
+ static const AVOption options[] = {
+     { "apply_defdispwin", "Apply default display window from VUI", OFFSET(apply_defdispwin),
+         AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, PAR },
++    { "export_pre_lf", "Export the pre-loop-filter luma and coefficient levels as side data (research patch 0012)",
++        OFFSET(export_pre_lf), AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, PAR },
+     { "strict-displaywin", "strictly apply default display window size", OFFSET(apply_defdispwin),
+         AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, PAR },
+     { "view_ids", "Array of view IDs that should be decoded and output; a single -1 to decode all views",
+diff --git a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
+index b87775e..0487f99 100644
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -290,6 +290,7 @@ typedef struct SliceHeader {
+ typedef struct CodingUnit {
+     int x;
+     int y;
++    int log2_size;              ///< log2 of the coding block size (research patch 0012)
+ 
+     enum PredMode pred_mode;    ///< PredMode
+     enum PartMode part_mode;    ///< PartMode
+@@ -484,6 +485,16 @@ typedef struct HEVCLayerContext {
+     uint8_t                *tu_log2;   ///< log2 transform size per 4x4 luma block (research patch)
+     int                     export_tu; ///< set when the coding info is exported (research patch)
+     size_t                  tu_log2_size; ///< entries allocated for tu_log2 (research patch)
++    int                     export_pre_lf;   ///< pre-loop-filter export on for this picture (research patch 0012)
++    int                     pre_lf_intra;    ///< every slice so far is an I slice
++    int                     pre_lf_sign_hiding; ///< PPS sign_data_hiding_flag of the picture
++    int                     pre_lf_transform_skip; ///< PPS transform_skip_enabled_flag
++    int                     pre_lf_transquant;     ///< PPS transquant_bypass_enable_flag
++    uint16_t               *pre_lf_y;        ///< luma before deblocking and SAO
++    int16_t                *pre_lf_level;    ///< signed luma coefficient levels, TU-aligned
++    uint8_t                *pre_lf_flags;    ///< per 4x4 luma block: bit 0 sign hidden, bit 1 coded
++    size_t                  pre_lf_size;     ///< luma samples allocated
++    size_t                  pre_lf_bs_size;  ///< flags entries allocated
+ 
+     uint8_t                *sao_pixel_buffer_h[3];
+     uint8_t                *sao_pixel_buffer_v[3];
+@@ -569,6 +580,7 @@ typedef struct HEVCContext {
+     int is_nalff;           ///< this flag is != 0 if bitstream is encapsulated
+                             ///< as a format defined in 14496-15
+     int apply_defdispwin;
++    int export_pre_lf;               ///< export the pre-loop-filter picture (research patch 0012)
+ 
+     // multi-layer AVOptions
+     int         *view_ids;
+diff --git a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
+index 4a393fc..ef18a4a 100644
+--- a/libavcodec/hevc/refs.c
++++ b/libavcodec/hevc/refs.c
+@@ -246,8 +246,9 @@ int ff_hevc_set_new_ref(HEVCContext *s, HEVCLayerContext *l, int poc)
+         ref->flags = HEVC_FRAME_FLAG_SHORT_REF;
+ 
+     /* Export requested and single-threaded: the frame is deferred until its frame-end (see
+-     * ff_hevc_output_frames). Otherwise the decoder keeps the unpatched behaviour. */
+-    if ((s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) &&
++     * ff_hevc_output_frames). Otherwise the decoder keeps the unpatched behaviour. The pre-loop-filter
++     * export (patch 0012) needs the same deferral. */
++    if (((s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS) || s->export_pre_lf) &&
+         !(s->avctx->active_thread_type & FF_THREAD_FRAME))
+         ref->flags |= HEVC_FRAME_FLAG_DECODING;
+     ref->poc      = poc;
+diff --git a/libavutil/Makefile b/libavutil/Makefile
+index ff59719..67d21f3 100644
+--- a/libavutil/Makefile
++++ b/libavutil/Makefile
+@@ -38,6 +38,7 @@ HEADERS = adler32.h                                                     \
+           film_grain_params.h                                           \
+           frame.h                                                       \
+           hevc_coding_info.h                                            \
++          hevc_pre_lf.h                                                 \
+           hash.h                                                        \
+           hdr_dynamic_metadata.h                                        \
+           hdr_dynamic_vivid_metadata.h                                  \
+diff --git a/libavutil/frame.h b/libavutil/frame.h
+index 9532bfa..1106c92 100644
+--- a/libavutil/frame.h
++++ b/libavutil/frame.h
+@@ -306,6 +306,12 @@ enum AVFrameSideDataType {
+      * Exported by the HEVC decoder with AV_CODEC_EXPORT_DATA_VIDEO_ENC_PARAMS.
+      */
+     AV_FRAME_DATA_HEVC_CODING_INFO,
++    /**
++     * The HEVC luma picture before deblocking and SAO, with the signed coefficient levels and
++     * a per-4x4 flag plane. The payload is an AVHEVCPreLFHeader followed by the planes, see
++     * libavutil/hevc_pre_lf.h. Exported by the HEVC decoder with the private option export_pre_lf.
++     */
++    AV_FRAME_DATA_HEVC_PRE_LF,
+ };
+ 
+ enum AVActiveFormatDescription {
+diff --git a/libavutil/hevc_pre_lf.h b/libavutil/hevc_pre_lf.h
+new file mode 100644
+index 0000000..26c4322
+--- /dev/null
++++ b/libavutil/hevc_pre_lf.h
+@@ -0,0 +1,41 @@
++/*
++ * HEVC pre-loop-filter picture and coefficient levels, exported as frame side data
++ * (AV_FRAME_DATA_HEVC_PRE_LF). Research patch 0012, see third_party/ffmpeg/README.md.
++ *
++ * Payload, in this order:
++ *   AVHEVCPreLFHeader (12 x uint32, 48 bytes)
++ *   y_pre:  width * height uint16, luma samples before deblocking and SAO, raster order
++ *   level:  width * height int16, signed coefficient levels, TU-aligned: coefficient (u, v) of the
++ *           luma TU at (x0, y0) is stored at (x0 + u, y0 + v); zero where no level was coded
++ *   flags:  bs_w * bs_h uint8 on the 4x4 luma grid (bs_w = (width >> 2) + 1, bs_h = (height >> 2) + 1):
++ *           bit 0 (AV_HEVC_PRE_LF_FLAG_SIGN_HIDDEN): sign data hiding applies to the coefficient group
++ *           at this block; bit 1 (AV_HEVC_PRE_LF_FLAG_CODED): the coding unit covering this block has a
++ *           coded residual in some component, so its QP is known
++ * The header has a version field; the consumer checks the sizes against the header.
++ */
++
++#ifndef AVUTIL_HEVC_PRE_LF_H
++#define AVUTIL_HEVC_PRE_LF_H
++
++#include <stdint.h>
++
++typedef struct AVHEVCPreLFHeader {
++    uint32_t version;      ///< AV_HEVC_PRE_LF_VERSION
++    uint32_t width;        ///< luma width
++    uint32_t height;       ///< luma height
++    uint32_t bit_depth;    ///< luma bit depth
++    uint32_t slice_intra;  ///< 1 if every slice of the picture is an I slice
++    uint32_t sign_hiding;  ///< PPS sign_data_hiding_flag
++    uint32_t bs_w;         ///< flags grid width, (width >> 2) + 1
++    uint32_t bs_h;         ///< flags grid height, (height >> 2) + 1
++    uint32_t scaling_list;     ///< SPS scaling_list_enabled_flag
++    uint32_t transform_skip;   ///< PPS transform_skip_enabled_flag
++    uint32_t transquant_bypass; ///< PPS transquant_bypass_enable_flag
++    uint32_t reserved;         ///< 0
++} AVHEVCPreLFHeader;
++
++#define AV_HEVC_PRE_LF_VERSION            1
++#define AV_HEVC_PRE_LF_FLAG_SIGN_HIDDEN   1
++#define AV_HEVC_PRE_LF_FLAG_CODED         2
++
++#endif /* AVUTIL_HEVC_PRE_LF_H */
+diff --git a/libavutil/side_data.c b/libavutil/side_data.c
+index 72ea661..8c722b5 100644
+--- a/libavutil/side_data.c
++++ b/libavutil/side_data.c
+@@ -63,6 +63,7 @@ static const AVSideDataDescriptor sd_props[] = {
+     [AV_FRAME_DATA_IAMF_RECON_GAIN_INFO_PARAM]  = { "IAMF Recon Gain Info Parameter Data" },
+     [AV_FRAME_DATA_RAW_COLOR_PARAMS]            = { "RAW camera color parameters",                  AV_SIDE_DATA_PROP_GLOBAL | AV_SIDE_DATA_PROP_COLOR_DEPENDENT },
+     [AV_FRAME_DATA_HEVC_CODING_INFO]            = { "HEVC coding info", AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
++    [AV_FRAME_DATA_HEVC_PRE_LF]                 = { "HEVC pre-loop-filter picture", AV_SIDE_DATA_PROP_SIZE_DEPENDENT },
+ };
+ 
+ const AVSideDataDescriptor *av_frame_side_data_desc(enum AVFrameSideDataType type)
+-- 
+2.54.0 (Apple Git-157)
+

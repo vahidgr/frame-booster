@@ -1,0 +1,5 @@
+# quality-enhancement/tgv/tests/t0_pre_lf (built by build_t0.sh against the patched libavcodec, scratch commit 1e67215)
+# $ t0_pre_lf step3/x265_720.mkv a   (stream C: x265 4.3, deblocking and SAO on, work-directory file)
+T0a pictures=3 luma_samples=2764800 mismatches=0 pictures_without_export=0 control_filtered_vs_prefilter_differences=683810 PASS
+# $ t0_pre_lf nofilter.mkv b   (x265 with no-deblock and no-sao, crf 28, bframes 3, work-directory file)
+T0b pictures=96 luma_samples=88473600 mismatches=0 pictures_without_export=0 control_filtered_vs_prefilter_differences=0 PASS

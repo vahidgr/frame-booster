@@ -4,8 +4,8 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Repository state for the saved outputs: scratch commit 2cf0c40, in the patched FFmpeg tree outside this repository. The
-`patches/` directory (0001 to 0011) is generated from that commit; patch 0011 is committed to this repository (38cbfe3, step 2 ALIGNED at round 36).
+Repository state for the saved outputs: scratch commit 1e67215 (patch 0012 on top of 2cf0c40), in the patched FFmpeg tree outside this repository. The
+`patches/` directory (0001 to 0012) is generated from that commit; patch 0011 is committed to this repository (38cbfe3, step 2 ALIGNED at round 36).
 
 Status: step 2 was ALIGNED at round 11 (patches 0001 to 0009). Patch 0010 (reference POC per motion record) is ALIGNED at round 21 (historical repository commit 1c456ad). Patch 0011 (the luma coded-block
 flag plane, a payload change) is ALIGNED at round 36 and committed (38cbfe3). Step 3 checks the payload on six 4 s 720p x265 streams (A to F; G is a 0.2 s geometry probe; F has deeper transform trees) and the first 240
@@ -16,7 +16,7 @@ for the motion version; version 3 (the layout check at the skipped origin CUs, a
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
-Each patch contains source files only (no build outputs). Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all eleven
+Each patch contains source files only (no build outputs). Apply with `git am` to a clean FFmpeg 9.0.2 tree. Checked: all twelve
 apply cleanly to the 9.0.2 tarball.
 
 1. `0001` export QP, skip flags and boundary strengths as `AV_FRAME_DATA_HEVC_CODING_INFO`, gated by
@@ -37,10 +37,19 @@ apply cleanly to the 9.0.2 tarball.
 10. `0010` reference POCs in the motion record (`ref_poc[2]`, from the slice's reference picture list at the block
    position; `AV_HEVC_CODING_INFO_NO_REF` for an unused list). The record grew from 12 to 20 bytes. Also: the WPP entry point keeps
    a const layer context, with a cast on the one call the export never reaches; the export is refused under slice
-   threads as well as frame threads. The build has no compiler warnings in HEVC code (`probe/build-warnings.txt`, from `probe/build23.log`).
+   threads as well as frame threads. The build has no compiler warnings in HEVC code (`probe/build-warnings.txt`, from `probe/build23.log`; re-checked with patch 0012 in `probe/build24.log`, 12 HEVC objects, no warnings or errors).
 11. `0011` appends the luma coded-block flag plane (`cbf_luma`, one byte per 4x4 luma block, after the TU plane) to the
    payload, for the inter boundary-strength rule (spec 8.7.2.4). Expanded from the minimum transform grid in the export only;
    the decode path is unchanged. Accessor `av_hevc_coding_info_cbf_luma()`.
+12. `0012` adds a new side-data type, `AV_FRAME_DATA_HEVC_PRE_LF` (`libavutil/hevc_pre_lf.h`), exported with the
+   private decoder option `export_pre_lf`. Per picture: the luma before deblocking and SAO (copied per CTB at decode time,
+   before the loop filters run on it), the signed luma coefficient levels stored TU-aligned, and a per-4x4 flag plane (bit 0
+   sign hiding, bit 1 coded residual in the coding unit). The header also carries the SPS scaling-list flag and the
+   PPS transform-skip and transquant-bypass flags.
+   Payload layout 0012: AVHEVCPreLFHeader is 12 x uint32 (48 bytes): version, width, height, bit_depth,
+   slice_intra, sign_hiding, bs_w, bs_h, scaling_list, transform_skip, transquant_bypass, reserved (0). Then y_pre
+   (2 w h bytes), level (2 w h bytes), flags (bs_w bs_h bytes). Off by default; single-threaded only. The output queueing is
+   deferred to the frame end when the export is on, as for the coding-info export (`refs.c`).
 
 Payload layout (the header is `libavutil/hevc_coding_info.h`, added by `0001`). Accessors are provided. Per frame, in this order:
 - header: log2 min CB, min CB grid, 4x4 grid, minimum PU grid (7 `int32`, 28 bytes);
@@ -101,6 +110,13 @@ Each item names the saved output that backs it.
 
 Removed from this README: the test-file statistics and output-timestamp checks that earlier versions stated, which had
 no saved output. Not verified: category (e) of the inter zero-strength rule (no cases in the streams tested).
+
+- Pre-loop-filter export, patch 0012, `quality-enhancement/tgv/tests/t0_pre_lf.cpp`, output `probe/t0_pre_lf_output.txt`:
+  T0a: 0 mismatches on the 3 I pictures of stream C (filtered: deblocking and SAO on), 2,764,800 luma samples compared in
+  total; a control shows 683,810 samples where the filtered output differs from the pre-filter picture, so the comparison
+  can fail. T0b: a stream encoded with no deblocking and no SAO: 0 mismatches over all 96 pictures, 88,473,600 luma samples
+  compared in total. The streams are work-directory files, not in the repository.
+  T0c and T0d are not yet run (they need the C++ inverse transform and the level-to-flag check).
 
 ## Decisions
 
