@@ -4,14 +4,14 @@ Purpose: export, per decoded HEVC frame, the coding metadata the pure-math roadm
 QP per block, skip flags, deblocking boundary strengths, transform sizes and motion. libavcodec keeps these internally
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
-Repository state for the saved outputs: commit 76681a7 (the patched tree; `patches/` is generated from it).
+Repository state for the saved outputs: scratch commit 76681a7, in the patched FFmpeg tree outside this repository (`patches/`
+is generated from it; the commit in this repository that holds the patches is the latest decoder commit on this branch).
 
-Status: step 2 was ALIGNED at round 11 (patches 0001 to 0009). It is reopened for patch 0010 (reference POC per motion
-record, a payload change), which needs its own review. Step 3 checks the payload on three 4 s 720p x265 streams (A, B, C; see
+Status: step 2 was ALIGNED at round 11 (patches 0001 to 0009). Patch 0010 (reference POC per motion record, a payload
+change) was reopened and is ALIGNED at round 21 (commit 1c456ad). Step 3 checks the payload on three 4 s 720p x265 streams (A, B, C; see
 `verification/step3-results.md`): motion against the decoded pixels matches exactly; the prediction-unit boundary-strength rule holds on stream A
-(deblocking on). Not verified: per-block QP; the
-inter zero-strength rule (the payload has no coefficients). The step 3 review restarts at round 1 for the motion-verified
-version (`reviews/step3-rounds.md`; rounds 1 to 8 NOT ALIGNED, round 9 pending). Step 4 is open.
+(deblocking on). Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients). The step 3 review restarted at round 1 for the motion-verified
+version (`reviews/step3-rounds.md`; rounds 1 to 14 NOT ALIGNED, round 15 ALIGNED). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -34,7 +34,7 @@ apply cleanly to the 9.0.2 tarball.
 9. `0009` round 10 fix: the TU array is allocated lazily, in `hevc_frame_start`, only when the export is requested. Export-off
    decoding has no new allocation.
 10. `0010` reference POCs in the motion record (`ref_poc[2]`, from the slice's reference picture list at the block
-   position; `AV_HEVC_CODING_INFO_NO_REF` for an unused list). Record size 12 to 20 bytes. Also: the WPP entry point keeps
+   position; `AV_HEVC_CODING_INFO_NO_REF` for an unused list). The record grew from 12 to 20 bytes. Also: the WPP entry point keeps
    a const layer context, with a cast on the one call the export never reaches; the export is refused under slice
    threads as well as frame threads. The build has no compiler warnings in HEVC code (`probe/build-warnings.txt`).
 
@@ -72,7 +72,7 @@ Each item names the saved output that backs it.
 - The series applies to a fresh FFmpeg 9.0.2 tree with `git am`: `patches/apply-check.txt`.
 
 Removed from this README: the test-file statistics and output-timestamp checks that earlier versions stated, which had
-no saved output. Not verified: per-block QP and the inter zero-strength rule.
+no saved output. Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
 
 ## Decisions
 
@@ -84,8 +84,8 @@ no saved output. Not verified: per-block QP and the inter zero-strength rule.
   indices as decoded.
 - **Single-threaded only.** The output deferral that makes the payload complete is incompatible with frame threads:
   with frame threads, a frame can be queued before its frame-end, and the payload would be missing. Decoder setup
-  refuses the export under frame threads (`patch 0007`) and under slice threads (`patch 0010`). The enhancement path decodes single-threaded. The consultant's
-  throughput estimate (over 150 fps for 1080p HEVC at 1 Mb/s) assumes this is acceptable; to be measured.
+  refuses the export under frame threads (`patch 0007`) and under slice threads (`patch 0010`). The enhancement path
+  decodes single-threaded.
 
 ## Review history (step 2)
 
@@ -132,7 +132,7 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
 - Round 16: NOT ALIGNED. A stream attribution in the README was wrong (the no-flag failure is stream B; now stated);
   the comment for `hevc_export_coding_info` sat above the new helper (moved back; the commit was amended, now ce0998e);
   the QP line said "passes" for an output with no pass or fail line (now "matches"). All saved outputs that name the
-  commit were regenerated (the commit has since been amended twice; later amended; the commit named in Status is the current one): the patches, `patches/apply-check.txt`, `probe/frame_threads_check.txt`,
+  commit were regenerated (the commit was later amended; the commit named in Status is the current one): the patches, `patches/apply-check.txt`, `probe/frame_threads_check.txt`,
   `probe/build-warnings.txt`, `probe/build20.log`.
 - Round 17: NOT ALIGNED. `export_ref_poc` had no doc comment (added); the stream B figure was placed next to stream A's
   count (split); the apply check and the README named no commit (both now name b8eeba1, the patched tree commit the
@@ -146,7 +146,8 @@ Each round is a Haiku review against ROADMAPS.md section 2 and this README.
   Verified section had lost its structural and QP items (restored, with the stream C scope).
 - Round 20: NOT ALIGNED. The apply-check label gave a relative path that does not resolve (now absolute); the threading
   file's printed commands did not show the 2>&1 its header describes (now shown).
-- Round 21: pending.
+- Round 21: ALIGNED (patch 0010; reviewed at commit 76681a7 in the scratch tree, which the series in `patches/` was generated
+  from; the repository commit that carries the series and this record is 1c456ad).
 
 ## Licence
 
@@ -159,10 +160,11 @@ for distribution is needed before the app ships a patched library.
 3. Verify the HEVC payload (see `verification/step3-results.md`). Motion against the decoded pixels matches on streams
    A and B (`verify_motion.py`); the prediction-unit boundary-strength rule holds on stream A only. Transform layout, skip flags, and the
    boundary-strength and intra rules on the 8-sample grid pass (`verify_payload.py`). QP against the encoder's per-frame
-   log matches (`qp_vs_x265.py`, mean difference 0.06). The structural checks cover stream C only; the transform-size
-   check does not identify which CUs have no transform tree; the I-frame check covers I-frames only; the motion check
-   assumes a single slice and no weighted prediction. Not verified: per-block QP; the
-   inter zero-strength rule (no coefficients in the payload).
+   log matches on stream C (`qp_vs_x265.py`, mean difference 0.06). Limits: the structural checks cover stream C only; the
+   transform-size check does not identify which CUs have no transform tree; the I-frame check covers I-frames only and
+   does not check that intra blocks occur exactly in intra frames; the motion check assumes a single slice and a single
+   tile per picture, and no weighted prediction.
+   Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
 4. Integrate with the probe tool and hand the data to Roadmap 1 (de-terracing) and Roadmap 2 (shrinkage). The SDK (the `sdk/` directory at the
    repository root) and the app stay unchanged.
 

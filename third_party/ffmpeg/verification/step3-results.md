@@ -1,84 +1,153 @@
-# Step 3 verification: is the HEVC payload what it claims to be?
+# Step 3: verification of the HEVC coding-info payload
 
-Clip: 4 s of the 720p master, encoded with x265 (preset medium, CRF 28, with the `csv` log option; the command is
-`ffmpeg -i <master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2`). 96 frames. Intra-typed frames (the script prints their POCs): POC 0 (I-SLICE), POC 23 and POC 84 (i-SLICE; the x265 log marks
-these two as scene cuts, scenecut=1). The payload was dumped with `../probe/hevc_coding_probe.c` (`DUMP_DIR`, output order,
-index = POC for this clip).
+Payload version: patches 0001 to 0010 (motion record with reference POCs, 20 bytes per 4x4 unit).
 
-Scope: the H.264 reference check in the plan cannot run as written. The patch exports HEVC only. The checks below test
-HEVC data against the encoder's own log (QP) and against the codec's rules (structure, boundary strength, intra rule), as
-written in the script. These rules are the spec's, not an independent measurement of the codec.
+## Test streams
+
+All encodes are x265 (preset medium, CRF 28, 4 s of `quality-enhancement/test-subjects/720p.mkv`, 96 frames, 8-bit
+4:2:0, B-frames 3). Payloads come from `../probe/hevc_coding_probe.c` in single-threaded mode, one file per output frame.
+The output index is taken as the POC. The motion check would show mismatches if it did not hold for the
+references used (its 0 mismatches are the evidence).
+
+| Stream | x265 options | Use |
+|---|---|---|
+| A | `no-sao=1:bframes=3` (deblocking on) | motion check, prediction-unit boundary strength |
+| B | `no-sao=1:no-deblock=1:bframes=3` | motion check with deblocking off |
+| C | `bframes=3` only (SAO and deblocking on, the x265 defaults) | structural checks, QP |
+
+Logs: `data/x265_720_4s_nosao.csv` and `data/probe_720_4s_nosao.csv` (stream A); `data/x265_720_4s.csv` and
+`data/probe_720_4s.csv` (stream C).
 
 ## Results
 
-QP, against the encoder's per-frame QP log (`qp_vs_x265.py`, inputs in `data/`, output in `verify_qp_output.txt`):
-96 frames, mean difference 0.06, stdev 0.05, correlation 1.0000.
+### Motion against the decoded pixels (`verify_motion.py`, output in `verify_motion_output.txt`)
 
-Structure and rules (`verify_payload.py`; the output is `verify_output.txt`; each check prints PASS or FAIL):
-- Transform and CU sizes are log2 2..6: 0 violations. The script does not identify the CU type beyond the skip flag. Of
-  2,802,688 units with size 6, 2,736,384 are on skipped minimum CBs. The rest are on min CBs that are not skipped, which the payload
-  does not describe further.
-- Each of the 5,529,600 units lies in the aligned square of its size that contains it. That square is inside the picture
-  and has one size across it: 0 violations.
+Each check takes an inter 4x4 unit in a skipped CU (no residual) whose samples no deblocking filter can touch (every
+8-sample-grid edge within its filter support has boundary strength 0). The decoded luma must equal the HEVC luma
+interpolation of the reference picture at the unit's motion vector, with the reference picture given by the exported
+reference POC. The interpolation is implemented in the script from the spec, not taken from libavcodec.
+
+- Stream A: 4,932,312 inter units in skipped CUs, of which 4,749,211 are deblocking-safe and compared; 0 mismatches. Of these, 2,789,267 are bi-predicted and 144,102 have a fractional
+  vector in a used list.
+- Stream B (deblocking off): 4,927,052 units compared, 0 mismatches (`verify_motion_output_deblock_off.txt`). Of these,
+  2,801,660 are bi-predicted and 231,732 have a fractional vector.
+
+### Prediction-unit boundary strength (`verify_motion.py`)
+
+On stream A, 122,132 edges on the 8-sample grid join two inter units whose motion differs under the spec's test
+(8.7.2.4: different reference pictures or a different number of motion vectors, a motion vector difference of at least
+4 quarter samples, with vectors matched by reference picture; pictures are compared by POC). All have boundary strength
+at least 1: 0 violations. On stream B the exporter writes zero strengths everywhere (deblocking disabled); the check is
+reported as not applicable only when `--deblocking-off` is given. Without the flag, the same stream fails (117,934
+edges, all with strength 0; `verify_motion_output_no_flag_stream_B.txt`), which confirms that the flag is what makes the check inapplicable.
+
+### Structure and rules (`verify_payload.py`, output in `verify_output.txt`, stream C)
+
+- Transform and CU sizes are log2 2 to 6. A value of 6 is a 64x64 CU record. The script does not check which CUs have
+  no transform tree. Of 2,802,688 units with value 6, 2,736,384 are on skipped minimum CBs.
+- Each of the 5,529,600 units lies in the aligned square of its size that contains it, which is inside the picture and
+  has one size across it: 0 violations.
 - Skipped minimum CBs: 1,143,545 are checked, and each has a size of at least 8 across the whole CB. Zero skipped CBs on
   the picture edge were left unchecked.
-- Boundary strength > 0 lies only on transform edges, on the 8-sample grid: vertical 301,750 of 301,750; horizontal
-  299,038 of 299,038.
-- On the 8-sample grid, transform edges touching an intra block have strength 2 (the spec rule): vertical 77,166 of
-  77,166; horizontal 76,226 of 76,226.
-- The three I-frames are fully intra: 0 violations.
-- Information: on the 8-sample grid, 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength > 0. The spec gives strength 0 to
-  inter edges without coefficients and with the same motion. Coefficients are not in the payload, so that rule is not
-  tested here.
-- Prediction-unit edges: on the 8-sample grid, the motion-based strength rule is not exercised by this clip. The check
-  counted 0 inter edges off a transform edge where the motion vector or reference index changes. A zero count is not
-  evidence that the rule holds.
+- On the 8-sample grid, boundary strength is greater than 0 only on transform edges. The count of nonzero entries on the
+  vertical grid is 301,750, and all 301,750 lie on transform edges; horizontally, 299,038 nonzero entries, all on
+  transform edges. (The transform edges themselves number 657,388 vertical and 643,948 horizontal.)
+- On the 8-sample grid, transform edges touching an intra block have strength 2 (spec rule): vertical 77,166 of 77,166,
+  horizontal 76,226 of 76,226.
+- The three intra-typed frames (POC 0 I-SLICE; POC 23 and POC 84 i-SLICE, scene cuts; from `data/x265_720_4s.csv`) are fully intra. The script
+  checks I-frames only.
+- On the 8-sample grid, 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength greater than 0.
+- The structural check covers stream C only.
 
-## Reproducing the results
+### QP against the encoder log (`qp_vs_x265.py`, output in `verify_qp_output.txt`, stream C)
 
-The QP check is reproducible from committed files: `qp_vs_x265.py data/x265_720_4s.csv data/probe_720_4s.csv` prints
-`verify_qp_output.txt`. The probe CSV is the probe's own output, written with `hevc_coding_probe x265_720.mkv 96 single > probe_720_4s.csv`.
-The QP script exits with an error if any probe frame has no x265 line.
+96 frames, mean difference 0.06, stdev 0.05, correlation 1.0000. The encoder log holds per-frame values (frame type, POC,
+frame QP, bits, scene-cut flag, CU-size shares), so this checks frame QP only. The script exits with an error if any
+probe frame has no matching x265 line.
 
-The structural check reads the payload dumps, which are not committed (82 MB). They are regenerated with the patched
-library (`/private/tmp/claude-501/work/ffmpeg/install`, not in the repository):
+## Assumptions and limits
 
-    x265 clip: ffmpeg -i <720p master> -t 4 -c:v libx265 -preset medium -crf 28 -x265-params csv=x265.csv:csv-log-level=2 x265_720.mkv
-    dumps:     hevc_coding_probe x265_720.mkv 96 single DUMP_DIR    (writes frame_00000.bin ... frame_00095.bin;
-                                                          `single` is required: frame threads are refused by the patch)
-    check:     verify_payload.py DUMP_DIR x265.csv                   (output: verify_output.txt)
+- Stream scope: the structural checks (`verify_payload.py`) cover stream C only. The motion and prediction-unit checks
+  cover streams A and B (prediction-unit strength on A only). QP covers the stream C logs.
+- Transform-size check: a size of 6 is accepted as a CU record; the script does not identify which CUs have no
+  transform tree.
+- I-frame check: it covers the frames the encoder types as intra (I or i); it does not check that intra blocks occur
+  exactly in intra frames.
+- Single slice and single tile per picture. The motion check takes the deblocking filter's edges as the 8-sample grid
+  and does not model slice or tile boundaries with the across-boundary filter flag. The streams are x265 encodes
+  with the default of one slice per picture (the encode commands do not set slices); a multi-slice stream would need this handled before the check applies to it.
+- No weighted prediction. The exact match on streams A and B indicates that none was applied; the check does not
+  implement weighted prediction.
 
-The dump set's fingerprint is computed in the dump directory with `shasum -a 256 frame_*.bin | shasum -a 256`
-(the 96 files in name order; the dumps total 82 MB, `du -sh`). Its value is `ad9eafa58623a825ef0be00ffd8ea14016e4009269a9690152a4d29b74080925`.
+## Verdict
+
+On the three streams above: motion against the decoded pixels matches exactly (streams A and B); the prediction-unit
+boundary-strength rule holds on stream A; the structural and intra checks hold on stream C; frame QP matches the
+encoder's log on stream C. Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
 
 ## Not verified
 
-Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
 
-- Motion vectors: the payload has no reference POC (`ref_idx` indexes the reference list, not a frame); checking motion
-  needs the reference POC in the payload.
-- Per-block QP: the QP check uses frame means, and the x265 log has no per-block values.
-- The inter zero-strength rule: coefficients are not in the payload.
-- Prediction-unit boundary strength: see above.
+- Per-block QP. The encoder log has no per-block values, and no other independent source is available here.
+- The inter zero-strength rule (no coefficients and the same motion gives strength 0). Coefficients are not in the
+  payload, so this rule cannot be checked.
 
-## How the verification was corrected (from review)
+## Reproducing the results
 
-The review rounds are recorded in `../reviews/step3-rounds.md`, with each round's outcome; rounds 4 to 22 concern the
-probe, the documents, the script comments and the wording, and are not summarised here. In short: round 1 found that
-misaligned blocks were skipped silently, vertical edges only were checked, and claims went beyond the code. Rounds 2 and
-3 found that the size-6 explanation was wrong, the minimum CB size was assumed rather than asserted, the I-frame count
-was wrong, the prediction-unit edges were not checked, the pixel-step claim had no script behind it, and the README
-status contradicted itself. The script now counts every violation in both directions, asserts the minimum CB size, and
-counts any value it cannot classify as a violation.
+Streams, payload dumps and Y-plane files are not committed (the dumps are large). The commands below produce every saved
+output, in order. Set the variables first:
 
-Review history for step 3 is in `../reviews/step3-rounds.md`.
+    MASTER=quality-enhancement/test-subjects/720p.mkv     # 720p source, from the repository root
+    INSTALL=/path/to/patched/install                      # the patched library's install prefix (built from patches/)
+    V=third_party/ffmpeg/verification
+    W=$(mktemp -d)                                        # work directory
+    P=$W/hevc_coding_probe                                # the probe binary, built below
 
-Verdict for step 3 on this clip: QP agrees with the encoder's log. The structure, the skip flags, the boundary-strength
-rules and the intra rule agree with the script's rules, where the script tests them: boundary strength and the intra rule
-are tested on the 8-sample grid only, and the intra rule only on transform edges. The three I-frames are fully intra; the script
-checks I-frames only, not that intra blocks occur exactly in intra frames.
+Streams (x265, preset medium, CRF 28, 4 s, 96 frames, B-frames 3, 8-bit 4:2:0):
 
-The encoder's log is per frame (type, POC, frame QP, bits, scene-cut flag, CU-size shares). It has no per-block values.
-Frame types enter the check only through the I-frame test.
+    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
+      -x265-params "no-sao=1:bframes=3:csv=$W/A.csv:csv-log-level=2" $W/A.mkv        # stream A
+    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
+      -x265-params "no-sao=1:no-deblock=1:bframes=3:csv=$W/B.csv:csv-log-level=2" $W/B.mkv   # stream B
+    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
+      -x265-params "bframes=3:csv=$W/C.csv:csv-log-level=2" $W/C.mkv                # stream C (SAO and deblocking on)
 
-Not verified: motion vectors against the pixels; per-block QP; the inter zero-strength rule; prediction-unit boundary strength.
+Probe build (against the installed patched library):
+
+    cc -O2 -Wall -o $P third_party/ffmpeg/probe/hevc_coding_probe.c \
+       $(PKG_CONFIG_PATH=$INSTALL/lib/pkgconfig pkg-config --cflags --libs libavcodec libavformat libavutil)
+
+Payloads (single-threaded: the patch refuses frame and slice threads; the probe writes its CSV to stdout and exits
+with an error if a dump file cannot be written):
+
+    mkdir -p $W/dumpA $W/dumpB $W/dumpC
+    $P $W/A.mkv 96 single $W/dumpA > $W/probe_A.csv
+    $P $W/B.mkv 96 single $W/dumpB > $W/probe_B.csv
+    $P $W/C.mkv 96 single $W/dumpC > $W/probe_C.csv
+
+Luma (the Y plane of a yuv420p decode, not a gray conversion):
+
+    ffmpeg -i $W/A.mkv -f rawvideo -pix_fmt yuv420p $W/A.yuv && python3 $V/extract_y.py $W/A.yuv 1280 720 $W/A_Y.raw
+    ffmpeg -i $W/B.mkv -f rawvideo -pix_fmt yuv420p $W/B.yuv && python3 $V/extract_y.py $W/B.yuv 1280 720 $W/B_Y.raw
+
+Checks, with the saved output they produce:
+
+    python3 $V/verify_motion.py $W/dumpA $W/A_Y.raw 1280 720 96                  > $V/verify_motion_output.txt
+    python3 $V/verify_motion.py $W/dumpB $W/B_Y.raw 1280 720 96 --deblocking-off > $V/verify_motion_output_deblock_off.txt
+    python3 $V/verify_motion.py $W/dumpB $W/B_Y.raw 1280 720 96                  > $V/verify_motion_output_no_flag_stream_B.txt
+    python3 $V/verify_payload.py $W/dumpC $W/C.csv                               > $V/verify_output.txt
+    (cd $W/dumpC && shasum -a 256 frame_*.bin | shasum -a 256)                  > $V/payload_fingerprint_stream_C.txt
+
+The QP check uses the logs in `data/`, copied from the work directory (a fresh run of the stream C probe with the current build is `data/probe_720_4s_rerun.csv`; `cmp` shows it is
+identical to `data/probe_720_4s.csv`, see `data/probe_720_4s_rerun_check.txt`).
+
+    cp $W/C.csv $V/data/x265_720_4s.csv
+    cp $W/probe_C.csv $V/data/probe_720_4s.csv
+    cp $W/A.csv $V/data/x265_720_4s_nosao.csv
+    cp $W/probe_A.csv $V/data/probe_720_4s_nosao.csv
+
+    python3 $V/qp_vs_x265.py $V/data/x265_720_4s.csv $V/data/probe_720_4s.csv   > $V/verify_qp_output.txt
+
+The stream C payload set's fingerprint is `fb1431a683ccf61ae34a0d083d38ab374a4289402aee217374ad5bb29e3643df`
+(`payload_fingerprint_stream_C.txt`).

@@ -8,6 +8,7 @@ PASS boundary strength > 0 only on transform edges (horizontal, 8-sample grid) (
 PASS transform edge touching intra has strength 2 (vertical) (77166 cases, violations 0)
 PASS transform edge touching intra has strength 2 (horizontal) (76226 cases, violations 0)
 info: intra-typed frames (POC) [0, 23, 84]
+PASS every frame has an encoder type (frames without a type 0)
 PASS I-frames (encoder type I or i) are fully intra (3 I-frames, violations 0)
 info: transform/CU size 6 units 2802688 (on skipped min CBs 2736384)
 info: skipped min CBs on the picture edge, not checked: 0

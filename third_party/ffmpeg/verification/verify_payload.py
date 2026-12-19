@@ -3,7 +3,8 @@
 usage: verify_payload.py DUMP_DIR X265_CSV [W H]
   DUMP_DIR: frame_NNNNN.bin files from ../probe/hevc_coding_probe.c (output order, index = POC for this clip)
   X265_CSV: x265 --csv log (frame types and QP, by POC)
-Payload layout (public type declared by patch 0001): a header of seven int32 values; mv 12 B per 4x4 PU (pred_flag at byte 10); qp int8
+Payload layout (public type declared by patch 0001, motion record extended by patch 0010): a header of seven int32 values;
+motion 20 B per 4x4 PU (mv at bytes 0-7, ref_idx at 8-9, pred_flag at byte 10, ref POCs at 12-19); qp int8
 per min CB; skip uint8 per min CB; bs_ver, bs_hor, tu_log2 uint8 per 4x4 luma unit on a (w>>2)+1 grid.
 Exits non-zero if any check fails."""
 import csv, glob, struct, sys
@@ -33,14 +34,17 @@ tot = dict(size6=0, size6_skip=0, skip_edge_unchecked=0, units=0, bad_k=0, outsi
            v_edges=0, v_bs=0, v_bs_tu=0, v_tu=0, v_tu_bs=0, v_intra=0, v_intra_bad=0,
            h_edges=0, h_bs=0, h_bs_tu=0, h_tu=0, h_tu_bs=0, h_intra=0, h_intra_bad=0, frames=0, i_frames=0, i_bad=0)
 
-for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
+paths = sorted(glob.glob(dump_dir + "/frame_*.bin"))
+if not paths:
+    sys.exit("error: no frame_*.bin files in %s" % dump_dir)
+for path in paths:
     poc = int(path[-9:-4])
     buf = open(path, "rb").read()
     log2cb, mcw, mch, bsw, bsh, mpw, mph = HDR.unpack_from(buf, 0)
     assert (mpw, mph) == (nx, ny), ("PU grid", mpw, mph, nx, ny)
     assert log2cb == 3, ("min CB is not 8 luma samples", log2cb)   # the skip check below assumes 2x2 units
     off = HDR.size
-    mv = np.frombuffer(buf, np.uint8, mpw * mph * 12, off).reshape(mph, mpw, 12); off += mpw * mph * 12
+    mv = np.frombuffer(buf, np.uint8, mpw * mph * 20, off).reshape(mph, mpw, 20); off += mpw * mph * 20
     off += mcw * mch                                         # qp (not checked here)
     skip = np.frombuffer(buf, np.uint8, mcw * mch, off).reshape(mch, mcw); off += mcw * mch
     bsv = np.frombuffer(buf, np.uint8, bsw * bsh, off).reshape(bsh, bsw)[:ny, :nx]; off += bsw * bsh
@@ -93,7 +97,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             tot["v_edges"] += 1
             is_tu = ox[y, x - 1] != ox[y, x] or oy[y, x - 1] != oy[y, x]
             bs = bsv[y, x]
-            if not is_tu and pf[y, x - 1] != 0 and pf[y, x] != 0 and (mv[y, x - 1, :10] != mv[y, x, :10]).any():
+            if not is_tu and pf[y, x - 1] != 0 and pf[y, x] != 0 and ((mv[y, x - 1, :10] != mv[y, x, :10]).any() or (mv[y, x - 1, 12:20] != mv[y, x, 12:20]).any()):
                 tot["pu_off_tu"] = tot.get("pu_off_tu", 0) + 1       # motion changes across a non-transform edge
                 if bs == 0:
                     tot["pu_off_tu_bs0"] = tot.get("pu_off_tu_bs0", 0) + 1
@@ -111,7 +115,7 @@ for path in sorted(glob.glob(dump_dir + "/frame_*.bin")):
             tot["h_edges"] += 1
             is_tu = ox[y - 1, x] != ox[y, x] or oy[y - 1, x] != oy[y, x]
             bs = bsho[y, x]
-            if not is_tu and pf[y - 1, x] != 0 and pf[y, x] != 0 and (mv[y - 1, x, :10] != mv[y, x, :10]).any():
+            if not is_tu and pf[y - 1, x] != 0 and pf[y, x] != 0 and ((mv[y - 1, x, :10] != mv[y, x, :10]).any() or (mv[y - 1, x, 12:20] != mv[y, x, 12:20]).any()):
                 tot["pu_off_tu"] = tot.get("pu_off_tu", 0) + 1
                 if bs == 0:
                     tot["pu_off_tu_bs0"] = tot.get("pu_off_tu_bs0", 0) + 1
@@ -148,6 +152,7 @@ check("transform edge touching intra has strength 2 (vertical)", tot["v_intra_ba
 check("transform edge touching intra has strength 2 (horizontal)", tot["h_intra_bad"] == 0,
       "(%d cases, violations %d)" % (tot["h_intra"], tot["h_intra_bad"]))
 print("info: intra-typed frames (POC) %s" % tot.get("i_pocs", []))
+check("every frame has an encoder type", tot.get("no_type", 0) == 0, "(frames without a type %d)" % tot.get("no_type", 0))
 check("I-frames (encoder type I or i) are fully intra", tot["i_bad"] == 0, "(%d I-frames, violations %d)" % (tot["i_frames"], tot["i_bad"]))
 print("info: transform/CU size 6 units %d (on skipped min CBs %d)" % (tot["size6"], tot["size6_skip"]))
 print("info: skipped min CBs on the picture edge, not checked: %d" % tot["skip_edge_unchecked"])
