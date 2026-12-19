@@ -37,8 +37,14 @@ libavcodec's HEVC decoder already holds the needed data internally but does not 
 - `skip_flag`.
 - `ref->tab_mvf`: motion vectors.
 - `vertical_bs` / `horizontal_bs`: deblocking boundary strengths (TU and PU edges on the 8 px grid).
+- `cbf_luma`: luma coded-block flag per 4x4 luma block (1 when the block has nonzero luma coefficients). The boundary-strength
+  rule for inter edges depends on it (spec 8.7.2.4), so the decoder must export it for that rule to be checked.
 
-Export them as `AV_FRAME_DATA_HEVC_CODING_INFO` (see the implementation note above; the roadmap originally named `AV_FRAME_DATA_VIDEO_ENC_PARAMS`) (as H.264 already does), plus one extra plane for log2 TU size.
+Export them as `AV_FRAME_DATA_HEVC_CODING_INFO` (see the implementation note above; the roadmap originally named `AV_FRAME_DATA_VIDEO_ENC_PARAMS`) (as H.264 already does), plus two extra planes: log2 TU size, and the luma coded-block flag (`cbf_luma`, per 4x4 luma
+block, appended after the TU plane, 0 or 1). The cbf plane is appended after the TU plane, so existing offsets hold; the header has no version field, so a consumer checks the
+size of the block against the header dimensions.
+Export cost is measured single-threaded by `third_party/ffmpeg/probe/bench_export.c` as the decode rate with the export
+off and on, on the same machine; the README holds the measured values.
 Without the patch: `slice_qp_delta` is Exp-Golomb coded in the slice header and can be parsed without CABAC;
 per-CU adaptive-quantisation deltas are CABAC coded and need the patch.
 

@@ -1,7 +1,7 @@
 From d63219180c453743147d7dafa03bfbfa6ffa549a Mon Sep 17 00:00:00 2001
 From: dev <dev@local>
 Date: Fri, 18 Dec 2026 22:32:48 +0100
-Subject: [PATCH 03/10] HEVC: queue output only after the frame-end, so the
+Subject: [PATCH 03/11] HEVC: queue output only after the frame-end, so the
  coding info is attached to every frame
 
 ---

@@ -1,4 +1,4 @@
-# Raw output of frame_threads_check (source in this directory), run against the installed library built from the patched tree at commit 76681a7 (patch series 0001-0010).
+# Raw output of frame_threads_check (source in this directory), run against the installed library built from the patched tree at commit 2cf0c40 (patch series 0001-0011).
 # Modes: s single-threaded, f frame threads, l slice threads (defined in frame_threads_check.c). Export 0 or 1.
 # Each line of output is the program's own; the command line is printed before it. Lines beginning "[hevc @" are libavcodec's log messages on stderr, merged into the output by 2>&1 (each run was made with 2>&1 appended to the command).
 $ frame_threads_check /Users/air/frame-booster/quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv 0 s 2>&1
@@ -8,10 +8,10 @@ export=1 frames=240
 $ frame_threads_check /Users/air/frame-booster/quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv 0 f 2>&1
 export=0 frames=240
 $ frame_threads_check /Users/air/frame-booster/quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv 1 f 2>&1
-[hevc @ 0x7bab050e00] HEVC coding info export requires single-threaded decoding (thread_count=1).
+[hevc @ 0x7528c7c000] HEVC coding info export requires single-threaded decoding (thread_count=1).
 export=1 open_error=-22
 $ frame_threads_check /Users/air/frame-booster/quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv 0 l 2>&1
 export=0 frames=240
 $ frame_threads_check /Users/air/frame-booster/quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv 1 l 2>&1
-[hevc @ 0x74a9050700] HEVC coding info export requires single-threaded decoding (thread_count=1).
+[hevc @ 0x7a26c59180] HEVC coding info export requires single-threaded decoding (thread_count=1).
 export=1 open_error=-22

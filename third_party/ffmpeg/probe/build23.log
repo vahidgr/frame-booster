@@ -1,11 +1,11 @@
 CC	libavcodec/hevc/data.o
 CC	libavcodec/hevc/dsp.o
-CC	libavcodec/hevc/hevcdec.o
-CC	libavcodec/hevc/cabac.o
-CC	libavcodec/hevc/parse.o
 CC	libavcodec/hevc/filter.o
-CC	libavcodec/hevc/parser.o
+CC	libavcodec/hevc/cabac.o
+CC	libavcodec/hevc/hevcdec.o
 CC	libavcodec/hevc/mvs.o
+CC	libavcodec/hevc/parse.o
+CC	libavcodec/hevc/parser.o
 CC	libavcodec/hevc/pred.o
 CC	libavcodec/hevc/ps.o
 CC	libavcodec/hevc/refs.o

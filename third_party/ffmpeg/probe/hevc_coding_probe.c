@@ -60,7 +60,7 @@ static int summarise(const AVFrame *f, int index)
     n_cb = (size_t)info->min_cb_w * info->min_cb_h;
     n_bs = (size_t)info->bs_w * info->bs_h;
     n_pu = (size_t)info->min_pu_w * info->min_pu_h;
-    expected = sizeof(AVHEVCCodingInfo) + n_pu * sizeof(AVHEVCPUMotion) + 2 * n_cb + 3 * n_bs;
+    expected = sizeof(AVHEVCCodingInfo) + n_pu * sizeof(AVHEVCPUMotion) + 2 * n_cb + 4 * n_bs;
     if (!n_cb || !n_bs || !n_pu || sd->size != expected) {
         fprintf(stderr, "frame %d: payload size %zu, expected %zu\n", index, (size_t)sd->size, expected);
         return -1;
