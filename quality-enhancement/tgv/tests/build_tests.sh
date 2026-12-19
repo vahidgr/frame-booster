@@ -12,4 +12,6 @@ LIBS=$(pkg-config --cflags --libs libavcodec libavformat libavutil)
 c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/t0_pre_lf" "$HERE/t0_pre_lf.cpp" $LIBS
 c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/t0c_residual" "$HERE/t0c_residual.cpp" "$SRC/hevc_transform.cpp" $LIBS
 c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/transform_test" "$HERE/transform_test.cpp" "$SRC/hevc_transform.cpp"
-echo "built t0_pre_lf, t0c_residual, transform_test in $OUT"
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/tgv_test" "$HERE/tgv_test.cpp" "$SRC/tgv_solver.cpp"
+c++ -std=c++17 -O2 -Wall -Wextra -o "$OUT/t1_model" "$HERE/t1_model.cpp" "$SRC/constraint.cpp" "$SRC/frame_packet.cpp" "$SRC/hevc_transform.cpp" $LIBS
+echo "built t0_pre_lf, t0c_residual, transform_test, tgv_test, t1_model in $OUT"
