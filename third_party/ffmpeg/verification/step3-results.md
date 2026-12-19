@@ -4,7 +4,7 @@ Payload version: patches 0001 to 0010 (motion record with reference POCs, 20 byt
 
 ## Test streams
 
-All encodes are x265 (preset medium, CRF 28, 4 s of `quality-enhancement/test-subjects/720p.mkv`, 96 frames, 8-bit
+All encodes are x265 (preset medium, 4 s of `quality-enhancement/test-subjects/720p.mkv`, 96 frames, 8-bit
 4:2:0, B-frames 3). Payloads come from `../probe/hevc_coding_probe.c` in single-threaded mode, one file per output frame.
 The output index is taken as the POC. The motion check would show mismatches if it did not hold for the
 references used (its 0 mismatches are the evidence).
@@ -14,9 +14,10 @@ references used (its 0 mismatches are the evidence).
 | A | `no-sao=1:bframes=3` (deblocking on) | motion check, prediction-unit boundary strength |
 | B | `no-sao=1:no-deblock=1:bframes=3` | motion check with deblocking off |
 | C | `bframes=3` only (SAO and deblocking on, the x265 defaults) | structural checks, QP |
+| D | `qp=30:aq-mode=0:no-cutree=1:no-sao=1:bframes=3` (constant QP, deblocking on) | per-block QP; structural checks |
 
 Logs: `data/x265_720_4s_nosao.csv` and `data/probe_720_4s_nosao.csv` (stream A); `data/x265_720_4s.csv` and
-`data/probe_720_4s.csv` (stream C).
+`data/probe_720_4s.csv` (stream C); `data/x265_720_4s_cqp30.csv` (stream D, the encoder's per-frame QP for the per-block check).
 
 ## Results
 
@@ -57,7 +58,7 @@ edges, all with strength 0; `verify_motion_output_no_flag_stream_B.txt`), which 
 - The three intra-typed frames (POC 0 I-SLICE; POC 23 and POC 84 i-SLICE, scene cuts; from `data/x265_720_4s.csv`) are fully intra. The script
   checks I-frames only.
 - On the 8-sample grid, 45.9% (vertical) and 46.4% (horizontal) of transform edges carry strength greater than 0.
-- The structural check covers stream C only.
+- The structural checks cover streams C and D (stream D's output is `verify_output_stream_D_cqp.txt`).
 
 ### QP against the encoder log (`qp_vs_x265.py`, output in `verify_qp_output.txt`, stream C)
 
@@ -67,8 +68,8 @@ probe frame has no matching x265 line.
 
 ## Assumptions and limits
 
-- Stream scope: the structural checks (`verify_payload.py`) cover stream C only. The motion and prediction-unit checks
-  cover streams A and B (prediction-unit strength on A only). QP covers the stream C logs.
+- Stream scope: the structural checks (`verify_payload.py`) cover streams C and D. The motion and prediction-unit checks
+  cover streams A and B (prediction-unit strength on A only). QP covers the stream C logs (frame QP) and the stream D log (per-block QP).
 - Transform-size check: a size of 6 is accepted as a CU record; the script does not identify which CUs have no
   transform tree.
 - I-frame check: it covers the frames the encoder types as intra (I or i); it does not check that intra blocks occur
@@ -79,17 +80,30 @@ probe frame has no matching x265 line.
 - No weighted prediction. The exact match on streams A and B indicates that none was applied; the check does not
   implement weighted prediction.
 
+### Per-block QP (`verify_block_qp.py`, output in `verify_block_qp_output.txt`, stream D)
+
+Stream D (log `data/x265_720_4s_cqp30.csv`) is encoded in x265's constant-QP mode with no per-block adjustment (`aq-mode=0`, `no-cutree=1`). The encoder
+logs one QP per frame: 27 on I-slices, 30 on P-slices and 31 to 32 on B-slices (the slice-type offsets are the
+encoder's). Every minimum coding block of a frame must carry that frame's QP from the encoder log. 96 frames, 1,382,400 minimum coding blocks: 0 mismatches. A negative control
+(the same log with every QP shifted by one, `data/x265_720_4s_cqp30_shifted.csv`) fails on all 96 frames, so the check
+discriminates; its output is `verify_block_qp_negative_control.txt`. The structural checks
+also pass on stream D (`verify_output_stream_D_cqp.txt`; 10 PASS lines, no FAIL).
+
+The stream D payloads are dumped by the command in the reproduction block (`$P $W/D.mkv 96 single $W/dumpD`); the
+stream D encode and dump commands are listed there.
+
+Limit: a constant-QP stream has one value per frame, so it cannot detect a transposed or mis-strided QP table on its
+own. The per-block QP claim therefore covers the values in the table, not its spatial layout. The table uses the same minimum-coding-block indexing as the skip flags, which the structural checks test
+spatially on stream C.
+
 ## Verdict
 
-On the three streams above: motion against the decoded pixels matches exactly (streams A and B); the prediction-unit
-boundary-strength rule holds on stream A; the structural and intra checks hold on stream C; frame QP matches the
-encoder's log on stream C. Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
+On the streams above: motion against the decoded pixels matches exactly (streams A and B); the prediction-unit boundary-strength rule holds on stream A; the structural and intra checks hold on streams C and D; frame QP matches the encoder's log on stream C; per-block QP matches the frame QPs of stream D's encoder log. Not verified: the inter zero-strength rule (the payload has no coefficients).
 
 ## Not verified
 
-Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
+Not verified: the inter zero-strength rule (the payload has no coefficients).
 
-- Per-block QP. The encoder log has no per-block values, and no other independent source is available here.
 - The inter zero-strength rule (no coefficients and the same motion gives strength 0). Coefficients are not in the
   payload, so this rule cannot be checked.
 
@@ -104,7 +118,8 @@ output, in order. Set the variables first:
     W=$(mktemp -d)                                        # work directory
     P=$W/hevc_coding_probe                                # the probe binary, built below
 
-Streams (x265, preset medium, CRF 28, 4 s, 96 frames, B-frames 3, 8-bit 4:2:0):
+Streams A, B and C (x265, preset medium, CRF 28, 4 s, 96 frames, B-frames 3, 8-bit 4:2:0); stream D is constant-QP
+(qp=30), see below:
 
     ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
       -x265-params "no-sao=1:bframes=3:csv=$W/A.csv:csv-log-level=2" $W/A.mkv        # stream A
@@ -139,7 +154,7 @@ Checks, with the saved output they produce:
     python3 $V/verify_payload.py $W/dumpC $W/C.csv                               > $V/verify_output.txt
     (cd $W/dumpC && shasum -a 256 frame_*.bin | shasum -a 256)                  > $V/payload_fingerprint_stream_C.txt
 
-The QP check uses the logs in `data/`, copied from the work directory (a fresh run of the stream C probe with the current build is `data/probe_720_4s_rerun.csv`; `cmp` shows it is
+The QP checks use the logs in `data/`, copied from the work directory (a fresh run of the stream C probe with the current build is `data/probe_720_4s_rerun.csv`; `cmp` shows it is
 identical to `data/probe_720_4s.csv`, see `data/probe_720_4s_rerun_check.txt`).
 
     cp $W/C.csv $V/data/x265_720_4s.csv
@@ -148,6 +163,19 @@ identical to `data/probe_720_4s.csv`, see `data/probe_720_4s_rerun_check.txt`).
     cp $W/probe_A.csv $V/data/probe_720_4s_nosao.csv
 
     python3 $V/qp_vs_x265.py $V/data/x265_720_4s.csv $V/data/probe_720_4s.csv   > $V/verify_qp_output.txt
+
+Stream D (constant-QP mode) for the per-block QP check and its negative control:
+
+    mkdir -p $W/dumpD
+    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -pix_fmt yuv420p \
+      -x265-params "qp=30:aq-mode=0:no-cutree=1:no-sao=1:bframes=3:csv=$W/D.csv:csv-log-level=2" $W/D.mkv
+    $P $W/D.mkv 96 single $W/dumpD > $W/probe_D.csv
+    cp $W/D.csv $V/data/x265_720_4s_cqp30.csv
+    python3 $V/verify_block_qp.py $W/dumpD $V/data/x265_720_4s_cqp30.csv > $V/verify_block_qp_output.txt
+    python3 $V/verify_payload.py $W/dumpD $V/data/x265_720_4s_cqp30.csv > $V/verify_output_stream_D_cqp.txt
+    python3 $V/make_shifted_log.py $V/data/x265_720_4s_cqp30.csv 1 $V/data/x265_720_4s_cqp30_shifted.csv
+    python3 $V/verify_block_qp.py $W/dumpD $V/data/x265_720_4s_cqp30_shifted.csv > $V/verify_block_qp_negative_control.txt   # expected FAIL, exit 1
+    (cd $W/dumpD && shasum -a 256 frame_*.bin | shasum -a 256) > $V/payload_fingerprint_stream_D_cqp.txt
 
 The stream C payload set's fingerprint is `fb1431a683ccf61ae34a0d083d38ab374a4289402aee217374ad5bb29e3643df`
 (`payload_fingerprint_stream_C.txt`).

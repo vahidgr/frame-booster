@@ -65,3 +65,34 @@ Restarted at round 1. Each round is a Haiku review against ROADMAPS.md section 2
 - Round 14: NOT ALIGNED. The round 13 record said the fresh probe CSV was committed when it was untracked (now stated as
   saved, to be committed with step 3); the results repeated the 45.9% and 46.4% figures in two places (one removed).
 - Round 15: ALIGNED. The record and the saved outputs agree; the round 13 and 14 corrections are in place.
+
+## Version 2: per-block QP (stream D)
+
+Restarted at round 1 for the per-block QP addition. Stream D is the constant-QP encode; the per-block check and its
+negative control are in `verification/verify_block_qp.py` and its output file.
+
+- Round 1: NOT ALIGNED. The verifier had no payload size check (added); the negative control had no saved output (saved,
+  with its shifted log in data/); the reproduction block did not create the stream D directory (added), and the text said
+  "CRF 28" for every encode (stream D is constant-QP; corrected); "constant QP" was used where the log has per-slice-type
+  QPs (now stated); the README still listed per-block QP as not verified in two places (removed; the not-verified sentence
+  is now identical everywhere).
+- Round 2: NOT ALIGNED. Round 1's record claimed that the not-verified sentence was identical everywhere (it was not, one
+  line was wrapped) and that the shifted log differed only in QP (it did not: its line endings and spacing had changed).
+  Both are corrected: the shifted log is rebuilt so only the 96 QP digits change (checked with cmp); the sentence is on one
+  line everywhere. Also: the reproduction block had labels inside the code block and "->" for ">" (now a runnable block,
+  with the negative control in it); the structural scope now reads streams C and D (stream D's output was already
+  saved); the directory of the stream D dumps is dumpD in the saved commands (it had been named dumpQ during the run); the
+  size check uses an explicit exit rather than assert (so it survives python -O).
+- Round 3: NOT ALIGNED. The README verified and plan sections had no per-block QP entry (added); the reproduction block
+  did not generate the shifted log or redirect the negative-control output (now both: make_shifted_log.py, which reproduces
+  the saved log byte for byte, and the redirect); the README's stream-C-only scope was stale (corrected: streams C and D).
+- Round 4: NOT ALIGNED. The saved per-block QP outputs had hand-written header lines (now the scripts' own stdout, with the
+  commands in the results); the QP-log list omitted the stream D log (the record said it was added; round 5 found it was not, and it was added there); the transposed-table limit was stated in the
+  results but not in the README (added to the README's per-block QP claims).
+- Round 5: NOT ALIGNED. The logs list in the results omitted the stream D log (added), and the per-block section did not
+  name its log file (now named).
+- Round 6: NOT ALIGNED. The per-block section did not name the stream D payload command (now cited); the round 4 record
+  said the QP-log list was fixed when round 5 found it was not (corrected).
+- Round 7: NOT ALIGNED. "The constant QP of stream D" was wrong: stream D's log has frame QPs of 27 (I), 30 (P) and 31 to 32
+  (B), and the check compares each frame with its own QP (now "the frame QPs of stream D's encoder log").
+- Round 8: pending.

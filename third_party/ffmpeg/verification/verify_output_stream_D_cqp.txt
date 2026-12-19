@@ -1,0 +1,16 @@
+frames 96, units 5529600, I-frames 3, frames without an encoder type 0
+PASS transform/CU sizes are log2 2..6 (6 = CU without a transform tree) (violations 0)
+PASS each unit's aligned square of its size lies inside the picture (violations 0)
+PASS each unit's aligned square holds one transform size (violations 0)
+PASS skipped min CBs: one transform size >= 8 across the CB (1219383 skipped, violations 0)
+PASS boundary strength > 0 only on transform edges (vertical, 8-sample grid) (166040 of 166040)
+PASS boundary strength > 0 only on transform edges (horizontal, 8-sample grid) (171892 of 171892)
+PASS transform edge touching intra has strength 2 (vertical) (90520 cases, violations 0)
+PASS transform edge touching intra has strength 2 (horizontal) (86452 cases, violations 0)
+info: intra-typed frames (POC) [0, 48, 80]
+PASS every frame has an encoder type (frames without a type 0)
+PASS I-frames (encoder type I or i) are fully intra (3 I-frames, violations 0)
+info: transform/CU size 6 units 4329984 (on skipped min CBs 4296960)
+info: skipped min CBs on the picture edge, not checked: 0
+info: inter edges off transform edges where the motion vector or reference index changes: 0 (of these with strength 0: 0)
+info: transform edges 489440 vertical, 476000 horizontal; strength > 0 on 33.9% of transform edges (v) and 36.1% (h)

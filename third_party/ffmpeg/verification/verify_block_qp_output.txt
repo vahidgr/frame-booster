@@ -1,0 +1,2 @@
+frames 96, minimum coding blocks 1382400, frames without an encoder QP 0
+PASS per-block QP equals the frame QP of the encoder log (frames with a mismatch: 0, blocks with a mismatch: 0)

@@ -8,10 +8,10 @@ Repository state for the saved outputs: scratch commit 76681a7, in the patched F
 is generated from it; the commit in this repository that holds the patches is the latest decoder commit on this branch).
 
 Status: step 2 was ALIGNED at round 11 (patches 0001 to 0009). Patch 0010 (reference POC per motion record, a payload
-change) was reopened and is ALIGNED at round 21 (commit 1c456ad). Step 3 checks the payload on three 4 s 720p x265 streams (A, B, C; see
-`verification/step3-results.md`): motion against the decoded pixels matches exactly; the prediction-unit boundary-strength rule holds on stream A
-(deblocking on). Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients). The step 3 review restarted at round 1 for the motion-verified
-version (`reviews/step3-rounds.md`; rounds 1 to 14 NOT ALIGNED, round 15 ALIGNED). Step 4 is open.
+change) was reopened and is ALIGNED at round 21 (commit 1c456ad). Step 3 checks the payload on four 4 s 720p x265 streams (A, B, C, D; see
+`verification/step3-results.md`): motion against the decoded pixels matches exactly; the prediction-unit boundary-strength
+rule holds on stream A (deblocking on); per-block QP values match the frame QPs of stream D's encoder log (not the spatial layout of the table). Not verified: the inter zero-strength rule (the payload has no coefficients). The step 3 review (`reviews/step3-rounds.md`) was ALIGNED at round 15
+for the motion version; the per-block QP addition is in review (rounds 1 to 7 NOT ALIGNED, round 8 pending). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -53,8 +53,12 @@ Payload layout (the header is `libavutil/hevc_coding_info.h`, added by `0001`). 
 Each item names the saved output that backs it.
 
 - Structure and the boundary-strength and intra rules on stream C (`verification/verify_output.txt`; the structural
-  checks cover stream C only). Frame QP against the encoder's log (`verification/verify_qp_output.txt`: mean difference
+  checks cover streams C and D). Frame QP against the encoder's log (`verification/verify_qp_output.txt`: mean difference
   0.06, correlation 1.0000; this output has no pass or fail line).
+- Per-block QP, `verification/verify_block_qp.py` on stream D (constant-QP mode): all 1,382,400 minimum coding blocks of
+  96 frames carry their frame's QP from the encoder log (`verification/verify_block_qp_output.txt`); a shifted log fails
+  on every frame (`verification/verify_block_qp_negative_control.txt`). Limit: the values are checked, not the spatial
+  layout of the table (a constant-QP stream cannot show that).
 - Motion against the decoded pixels, `verification/verify_motion.py`, outputs `verification/verify_motion_output.txt`
   and `verify_motion_output_deblock_off.txt`. The check uses an interpolation written from the spec, not libavcodec's.
   On a 4 s 720p x265 clip with deblocking on (stream A): of 4,932,312 inter units in skipped CUs, 4,749,211 are
@@ -72,7 +76,7 @@ Each item names the saved output that backs it.
 - The series applies to a fresh FFmpeg 9.0.2 tree with `git am`: `patches/apply-check.txt`.
 
 Removed from this README: the test-file statistics and output-timestamp checks that earlier versions stated, which had
-no saved output. Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
+no saved output. Not verified: the inter zero-strength rule (the payload has no coefficients).
 
 ## Decisions
 
@@ -160,11 +164,12 @@ for distribution is needed before the app ships a patched library.
 3. Verify the HEVC payload (see `verification/step3-results.md`). Motion against the decoded pixels matches on streams
    A and B (`verify_motion.py`); the prediction-unit boundary-strength rule holds on stream A only. Transform layout, skip flags, and the
    boundary-strength and intra rules on the 8-sample grid pass (`verify_payload.py`). QP against the encoder's per-frame
-   log matches on stream C (`qp_vs_x265.py`, mean difference 0.06). Limits: the structural checks cover stream C only; the
+   log matches on stream C (`qp_vs_x265.py`, mean difference 0.06); per-block QP values match the frame QPs of stream D's encoder log
+   (`verify_block_qp.py`; the spatial layout is not shown by a constant-QP stream). Limits: the structural checks cover streams C and D; the
    transform-size check does not identify which CUs have no transform tree; the I-frame check covers I-frames only and
    does not check that intra blocks occur exactly in intra frames; the motion check assumes a single slice and a single
    tile per picture, and no weighted prediction.
-   Not verified: per-block QP and the inter zero-strength rule (the payload has no coefficients).
+   Not verified: the inter zero-strength rule (the payload has no coefficients).
 4. Integrate with the probe tool and hand the data to Roadmap 1 (de-terracing) and Roadmap 2 (shrinkage). The SDK (the `sdk/` directory at the
    repository root) and the app stay unchanged.
 
