@@ -53,6 +53,7 @@ def load(path, mpw_expect, mph_expect):
     bsho = np.frombuffer(buf, np.uint8, n_bs, o).reshape(bsh, bsw)
     o += n_bs
     o += n_bs                                  # tu_log2 plane, not used here
+    o += n_bs                                  # cbf_luma plane, not used here
     assert o == len(buf), ("payload size", o, len(buf))
     mv = rec[:, :, 0:8].copy().view("<i2").reshape(mph, mpw, 4).astype(np.int32)
     pf = rec[:, :, 10].copy().view(np.int8).reshape(mph, mpw).astype(np.int32)

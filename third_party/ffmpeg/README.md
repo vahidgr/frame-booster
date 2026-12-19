@@ -5,14 +5,14 @@ QP per block, skip flags, deblocking boundary strengths, transform sizes and mot
 and does not export them for HEVC (H.264 exports QP and motion vectors).
 
 Repository state for the saved outputs: scratch commit 2cf0c40, in the patched FFmpeg tree outside this repository. The
-`patches/` directory (0001 to 0011) is generated from that commit; patch 0011 is not yet committed to this repository.
+`patches/` directory (0001 to 0011) is generated from that commit; patch 0011 is committed to this repository (38cbfe3, step 2 ALIGNED at round 36).
 
 Status: step 2 was ALIGNED at round 11 (patches 0001 to 0009). Patch 0010 (reference POC per motion record) is ALIGNED at round 21 (historical repository commit 1c456ad). Patch 0011 (the luma coded-block
-flag plane, a payload change) is in review. Step 3 checks the payload on five 4 s 720p x265 streams (A to E; G is a 0.2 s geometry probe), with a deeper-transform stream (F) and the first 240
+flag plane, a payload change) is ALIGNED at round 36 and committed (38cbfe3). Step 3 checks the payload on six 4 s 720p x265 streams (A to F; G is a 0.2 s geometry probe; F has deeper transform trees) and the first 240
 frames of the 1080p test file for the coded-block rule (see
 `verification/step3-results.md`): motion against the decoded pixels matches exactly; the prediction-unit boundary-strength
 rule holds on stream A (deblocking on); per-block QP values match the frame QPs of stream D's encoder log (not the spatial layout of the table). Not verified: category (e) of the inter zero-strength rule (no cases in the streams tested). The step 3 review (`reviews/step3-rounds.md`) was ALIGNED at round 15
-for the motion version; version 3 (the layout check at the skipped origin CUs, and the coded-block rule) is in review (rounds 1 to 14 NOT ALIGNED, round 15 pending). Step 4 is open.
+for the motion version; version 3 (the layout check at the skipped origin CUs, and the coded-block rule) is ALIGNED at round 25 (after rounds 1 to 24 NOT ALIGNED). Step 4 is open.
 
 ## Patch series (`patches/`, against FFmpeg 9.0.2)
 
@@ -217,7 +217,7 @@ section are historical: they name the commit that existed when the round ran.
   (reworded).
 - Round 35: NOT ALIGNED. The QG script's docstring said it prints the measured band; it prints the median QP difference inside
   and outside the requested rectangle (now stated; the band is printed by geometry_band.py). Output regenerated.
-- Round 36: pending.
+- Round 36: ALIGNED (committed as 38cbfe3 on decoder-metadata, with patch 0011 and the benchmark).
 
 ## Licence
 

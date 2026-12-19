@@ -1,3 +1,4 @@
 # cmp of the saved stream C probe CSV against a fresh probe run (current build, 96 frames, single-threaded; the fresh CSV is probe_720_4s_rerun.csv)
+# run from the work directory: hevc_coding_probe x265_720.mkv 96 single DUMP > probe_720_4s_rerun.csv (the saved stream C file)
 $ cmp probe_720_4s.csv probe_720_4s_rerun.csv
 (no output from cmp: the files are identical; cmp exit 0)

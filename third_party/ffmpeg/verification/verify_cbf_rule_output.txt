@@ -1,0 +1,5 @@
+PASS category a: cases 69124, violations 0 (minimum cases 1000). transform edge with cbf on either side: bS 1
+PASS category b: cases 1028632, violations 0 (minimum cases 1000). transform edge, no cbf, same motion: bS 0
+PASS category c: cases 87334, violations 0 (minimum cases 1000). transform edge, no cbf, motion differs: bS at least 1
+PASS category d: cases 3921184, violations 0 (minimum cases 1000). prediction-unit edge (not a transform edge), same motion: bS 0 (cbf ignored)
+NOT COVERED category e: no cases in this stream. prediction-unit edge (not a transform edge), motion differs: bS at least 1

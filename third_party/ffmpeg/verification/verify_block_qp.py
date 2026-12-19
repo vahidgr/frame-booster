@@ -40,7 +40,7 @@ for path in paths:
     buf = open(path, "rb").read()
     log2cb, mcw, mch, bsw, bsh, mpw, mph = HDR.unpack_from(buf, 0)
     n_pu, n_cb, n_bs = mpw * mph, mcw * mch, bsw * bsh
-    if len(buf) != HDR.size + n_pu * 20 + 2 * n_cb + 3 * n_bs:   # header, motion, qp, skip, three planes
+    if len(buf) != HDR.size + n_pu * 20 + 2 * n_cb + 4 * n_bs:   # header, motion, qp, skip, four planes
         sys.exit("error: payload size %d in %s" % (len(buf), path))
     off = HDR.size + n_pu * 20
     qp = bytearray(buf[off:off + n_cb])

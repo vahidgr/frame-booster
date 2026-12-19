@@ -1,0 +1,2 @@
+PASS pixel anchor: inter units with skip 0 and cbf 0 decode to their prediction: cases 103756, mismatching units 0 (minimum cases 1000)
+PASS negative control: list-0 units with cbf 1 that do not decode to their prediction: 79640 of 85720 (must be > 0)

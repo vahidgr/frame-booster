@@ -50,6 +50,7 @@ for path in paths:
     bsv = np.frombuffer(buf, np.uint8, bsw * bsh, off).reshape(bsh, bsw)[:ny, :nx]; off += bsw * bsh
     bsho = np.frombuffer(buf, np.uint8, bsw * bsh, off).reshape(bsh, bsw)[:ny, :nx]; off += bsw * bsh
     tu = np.frombuffer(buf, np.uint8, bsw * bsh, off).reshape(bsh, bsw)[:ny, :nx]; off += bsw * bsh
+    off += bsw * bsh                                         # cbf_luma (checked by verify_cbf_rule.py)
     assert off == len(buf), ("payload size", off, len(buf))
     pf = mv[:, :, 10].astype(np.int8)
     tot["frames"] += 1

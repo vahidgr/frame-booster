@@ -1,11 +1,12 @@
 # Step 3: verification of the HEVC coding-info payload
 
-Payload version: patches 0001 to 0010 (motion record with reference POCs, 20 bytes per 4x4 unit).
+Payload version: patches 0001 to 0011 (motion record with reference POCs, 20 bytes per 4x4 unit; the cbf plane, patch 0011).
 
 ## Test streams
 
-All encodes are x265 (preset medium, 4 s of `quality-enhancement/test-subjects/720p.mkv`, 96 frames, 8-bit
-4:2:0, B-frames 3). Payloads come from `../probe/hevc_coding_probe.c` in single-threaded mode, one file per output frame.
+Streams A to F are x265 encodes (preset medium, 4 s of `quality-enhancement/test-subjects/720p.mkv`, 96 frames, 8-bit
+4:2:0; B-frames 3, except stream C, which uses the x265 default of 4); stream G is a 0.2 s geometry probe of which the first 2 frames are dumped, and the 1080p file is the first 240 frames of
+the test file. Payloads come from `../probe/hevc_coding_probe.c` in single-threaded mode, one file per output frame.
 The output index is taken as the POC. The motion check would show mismatches if it did not hold for the
 references used (its 0 mismatches are the evidence).
 
@@ -13,8 +14,12 @@ references used (its 0 mismatches are the evidence).
 |---|---|---|
 | A | `no-sao=1:bframes=3` (deblocking on) | motion check, prediction-unit boundary strength |
 | B | `no-sao=1:no-deblock=1:bframes=3` | motion check with deblocking off |
-| C | `bframes=3` only (SAO and deblocking on, the x265 defaults) | structural checks, QP |
+| C | x265 defaults at preset medium and CRF 28 (B-frames 4; SAO and deblocking on): the saved file `x265_720.mkv`, md5 30dbbf1a17e929d10de341f4d6fa2d6e, its options are in its SEI | structural checks, QP |
 | D | `qp=30:aq-mode=0:no-cutree=1:no-sao=1:bframes=3` (constant QP, deblocking on) | per-block QP; structural checks |
+| E | `crf=28:aq-mode=1:qg-size=16:no-cutree=1:no-sao=1:bframes=3` with `addroi` (variance AQ, QP varies spatially) | spatial layout of the QP table, at the 7,636 skipped origin CUs (predictor rule) |
+| F | `crf=28:no-sao=1:bframes=3:tu-inter-depth=3:tu-intra-depth=2` (deeper transform splits) | coded-block rule (categories a to e) |
+| G | `addroi=x=iw/4:y=ih/2:w=iw/4:h=ih/4`, 0.2 s encode, first 2 frames dumped (geometry evidence only) | band of the lowest QP (not a pass/fail check) |
+| 1080p | `quality-enhancement/test-subjects/1080p_x265_bad_quality.mkv`, first 240 frames (the test file as given) | coded-block rule (categories a to e) |
 
 Logs: `data/x265_720_4s_nosao.csv` and `data/probe_720_4s_nosao.csv` (stream A); `data/x265_720_4s.csv` and
 `data/probe_720_4s.csv` (stream C); `data/x265_720_4s_cqp30.csv` (stream D, the encoder's per-frame QP for the per-block check).
@@ -76,7 +81,7 @@ probe frame has no matching x265 line.
   exactly in intra frames.
 - Single slice and single tile per picture. The motion check takes the deblocking filter's edges as the 8-sample grid
   and does not model slice or tile boundaries with the across-boundary filter flag. The streams are x265 encodes
-  with the default of one slice per picture (the encode commands do not set slices); a multi-slice stream would need this handled before the check applies to it.
+  with the default of one slice per picture (the stream options do not set slices); a multi-slice stream would need this handled before the check applies to it.
 - No weighted prediction. The exact match on streams A and B indicates that none was applied; the check does not
   implement weighted prediction.
 
@@ -89,93 +94,135 @@ encoder's). Every minimum coding block of a frame must carry that frame's QP fro
 discriminates; its output is `verify_block_qp_negative_control.txt`. The structural checks
 also pass on stream D (`verify_output_stream_D_cqp.txt`; 10 PASS lines, no FAIL).
 
-The stream D payloads are dumped by the command in the reproduction block (`$P $W/D.mkv 96 single $W/dumpD`); the
-stream D encode and dump commands are listed there.
+The stream D payloads were dumped from the work-directory stream D (constant QP 30; its checksum is not recorded, see Reproducing).
 
 Limit: a constant-QP stream has one value per frame, so it cannot detect a transposed or mis-strided QP table on its
-own. The per-block QP claim therefore covers the values in the table, not its spatial layout. The table uses the same minimum-coding-block indexing as the skip flags, which the structural checks test
-spatially on stream C.
+own. The per-block QP claim therefore covers the values in the table, not its spatial layout. The table uses the same minimum-coding-block indexing as the skip flags; the structural checks test that indexing
+spatially on stream C, and the layout check tests the QP table itself only at the skipped origin CUs of stream E.
+
+### Spatial layout of the QP table at the skipped origin CUs (`verify_qg_rule.py`, output in `verify_qg_rule_output.txt`, stream E)
+
+The QP predictor rule (spec 8.6.1) fixes the QpY of a skipped CU that starts a quantization group (only the origin CU is
+tested; a later CU in the group can code its own cu_qp_delta): it equals
+(qp[left] + qp[above] + 1) >> 1 when left and above lie in the same CTB. The check reads the QP table at those positions
+of stream E (CTB 64 and quantization group 16, read from the stream's headers: log2_diff_max_min_luma_coding_block_size = 3
+and diff_cu_qp_delta_depth = 2). Stream E uses variance AQ, so QP varies spatially in 49 of the 96 frames (`data/stream_E_varying_qp_frames.txt`). The stream E
+log is `data/x265_720_4s_roi.csv` and its header trace is `data/stream_E_qp_headers.txt`.
+
+The lowest block QP in the table is 0, in frame 48 (the only frame whose table minimum is 0; frames 49 to 95 have minima of 2 to 14).
+QP 0 is inside the legal range of this 8-bit stream (yuv420p; 0 to 51),
+and frame 48 is a scene-cut I-frame whose slice QP is 14.43 in the encoder log. Frames 1 to 47 show no spatial variation in the
+table; the cause was not established, and why a slice QP of 14.43 yields a block QP of 0 in that frame was not established either. The rule is exact for any QP value in the legal range, so the QP values do not affect
+the check, only the count of informative cases (left != above) depends on them.
+
+- Identity reading: 7,636 skipped quantization-group origin CUs checked, 2,533 informative (left != above), 0 mismatches.
+- Negative control, table read one entry off (stride +1): 1,451 mismatches (must be > 0).
+- Negative control, table transposed: 6,218 mismatches (must be > 0).
+
+Geometry (not a pass/fail result). The stream was meant to carry an addroi region (qoffset -0.2). In this build the
+lowest-QP band does not follow the requested rectangle: stream E and stream G request different rectangles and show the same band (rows 0 to 7, the
+first CTB row, all columns: `verify_qg_rule_geometry.txt` for stream G and `verify_qg_rule_geometry_stream_E.txt` for
+stream E). The region-of-interest geometry therefore cannot serve as
+ground truth here, and the geometry check was not achieved. The layout claim, limited to the 7,636 skipped origin CUs, rests on the predictor
+rule and its two controls.
+
+Limit: the rule tests only the origin CU of a quantization group, and only when it is skipped. CUs with a coded cu_qp_delta
+are not tested. Groups on a CTB left or top edge are excluded, since their neighbour lies in another CTB.
+
+### Inter zero-strength rule with the coded-block flag (`verify_cbf_rule.py`, patch 0011)
+
+Patch 0011 exports the luma coded-block flag per 4x4 block (`cbf_luma`, the decoder's array expanded from the minimum
+transform grid). With it the inter boundary-strength rule of spec 8.7.2.4 can be checked from the payload. Five
+categories of inter edge on the 8-sample grid, with no intra on either side:
+- (a) transform edge, cbf on either side: bS must be 1.
+- (b) transform edge, no cbf, same motion: bS must be 0.
+- (c) transform edge, no cbf, motion differs (the spec's motion test): bS must be at least 1.
+- (d) prediction-unit edge (not a transform edge), same motion: bS must be 0, whatever the cbf.
+- (e) prediction-unit edge (not a transform edge), motion differs: bS must be at least 1.
+
+Results (`verify_cbf_rule_output.txt` stream A; `verify_cbf_rule_output_tu_depth.txt` a stream with `tu-inter-depth=3`;
+`verify_cbf_rule_output_1080p.txt` the first 240 frames of the 1080p test file):
+
+| stream | (a) | (b) | (c) | (d) | (e) |
+|---|---|---|---|---|---|
+| A (720p, deblocking on) | 69,124, 0 violations | 1,028,632, 0 | 87,334, 0 | 3,921,184, 0 | not covered |
+| F (tu-depth, 720p) | 70,552, 0 | 1,031,031, 0 | 99,469, 0 | 3,911,024, 0 | not covered |
+| 1080p, first 240 frames | 1,129,786, 0 | 3,901,154, 0 | 1,165,342, 0 | 23,583,776, 0 | not covered |
+
+Category (e) has no cases on any of the three streams (NOT COVERED in the saved outputs). The rule for (e) is therefore
+not tested here. The cause is not established by a saved check; the encodes may place prediction boundaries on transform
+boundaries, which would leave no case of this kind. It is a coverage gap, not a pass.
+
+This rule check reads the cbf plane from the decoder, so it is not independent of the decoder. The pixel anchor is the
+independent part.
+
+Pixel anchor (stream B, deblocking and SAO off; `verify_cbf_anchor_output.txt`): an inter unit with skip 0 and cbf 0 has no
+luma residual, so its decoded luma must equal the motion-compensated prediction (the interpolation of `verify_motion.py`).
+103,756 such units, 0 mismatches. Negative control: list-0 units with cbf 1 that do not decode to their prediction: 79,640
+of 85,720 (93%; must be > 0). The remaining 6,080 cbf-1 units decode exactly to their prediction, so the control does not
+show every one-flag is correct, only that the flag separates units with and without residual. The one-flags are therefore
+checked only in aggregate.
+
+Limit: intra edges (bS 2) are covered by the earlier structural checks, not by this section.
 
 ## Verdict
 
-On the streams above: motion against the decoded pixels matches exactly (streams A and B); the prediction-unit boundary-strength rule holds on stream A; the structural and intra checks hold on streams C and D; frame QP matches the encoder's log on stream C; per-block QP matches the frame QPs of stream D's encoder log. Not verified: the inter zero-strength rule (the payload has no coefficients).
+On the streams above: motion against the decoded pixels matches exactly (streams A and B); the prediction-unit
+boundary-strength rule holds on stream A; the coded-block rule holds on categories (a) to (d) on streams A, F and the first 240 frames of the 1080p
+file, with the zero-flags tied to the pixels by the anchor on stream B; the structural and intra checks hold on streams C and
+D; frame QP matches the encoder's log on stream C; per-block QP matches the frame QPs of stream D's encoder log; the QP
+predictor rule holds on the 7,636 skipped quantization-group origin CUs of stream E, which tests the layout of the QP table at
+those CUs; both negative controls (the table read one entry off, and transposed) produce mismatches. The region-of-interest geometry was not achieved and is not a result. Not verified: category (e) of the inter zero-strength rule (no cases in the streams tested).
 
 ## Not verified
 
-Not verified: the inter zero-strength rule (the payload has no coefficients).
+Not verified: category (e) of the inter zero-strength rule (no cases in the streams tested).
 
-- The inter zero-strength rule (no coefficients and the same motion gives strength 0). Coefficients are not in the
-  payload, so this rule cannot be checked.
+- Category (e) of the inter zero-strength rule (a prediction edge inside a transform block with differing motion): no case
+  of it in the streams tested (see the coded-block section). The one-flags of cbf are checked only in aggregate.
+- The region-of-interest geometry of the addroi encodes (streams E and G): not achieved, and not a result (see the layout section).
 
 ## Reproducing the results
 
-Streams, payload dumps and Y-plane files are not committed (the dumps are large). The commands below produce every saved
-output, in order. Set the variables first:
+What the repository holds: the scripts, the saved outputs, and `data/` (encoder logs, probe CSVs, the stream E header trace and
+varying-QP list, the QP logs). It does not hold the encoded streams (`*.mkv` is ignored) or the payload dumps (large).
 
-    MASTER=quality-enhancement/test-subjects/720p.mkv     # 720p source, from the repository root
-    INSTALL=/path/to/patched/install                      # the patched library's install prefix (built from patches/)
-    V=third_party/ffmpeg/verification
-    W=$(mktemp -d)                                        # work directory
-    P=$W/hevc_coding_probe                                # the probe binary, built below
+What can be rerun from the repository alone: `qp_vs_x265.py` on the logs in `data/` gives `verify_qp_output.txt`:
 
-Streams A, B and C (x265, preset medium, CRF 28, 4 s, 96 frames, B-frames 3, 8-bit 4:2:0); stream D is constant-QP
-(qp=30), see below:
+    python3 verification/qp_vs_x265.py verification/data/x265_720_4s.csv verification/data/probe_720_4s.csv > verification/verify_qp_output.txt
 
-    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
-      -x265-params "no-sao=1:bframes=3:csv=$W/A.csv:csv-log-level=2" $W/A.mkv        # stream A
-    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
-      -x265-params "no-sao=1:no-deblock=1:bframes=3:csv=$W/B.csv:csv-log-level=2" $W/B.mkv   # stream B
-    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -crf 28 -pix_fmt yuv420p \
-      -x265-params "bframes=3:csv=$W/C.csv:csv-log-level=2" $W/C.mkv                # stream C (SAO and deblocking on)
+(run from `third_party/ffmpeg`, the directory that holds `verification/`).
 
-Probe build (against the installed patched library):
+Work-directory inputs (not in the repository, kept in `/private/tmp/claude-501/work/step3`):
 
-    cc -O2 -Wall -o $P third_party/ffmpeg/probe/hevc_coding_probe.c \
-       $(PKG_CONFIG_PATH=$INSTALL/lib/pkgconfig pkg-config --cflags --libs libavcodec libavformat libavutil)
+- Stream A: `x265_nosao.mkv`, md5 8ffe6a2222a4d7382de7c8a0e060de85.
+- Stream C: `x265_720.mkv`, md5 30dbbf1a17e929d10de341f4d6fa2d6e (x265 4.3 defaults at CRF 28, B-frames 4, SAO and deblocking on;
+  the full option string is in the stream's SEI).
+- Streams B, D, E, F, G and the 1080p test file are work-directory files with no saved checksum. Their options are in the stream
+  table above and in the encoder logs.
 
-Payloads (single-threaded: the patch refuses frame and slice threads; the probe writes its CSV to stdout and exits
-with an error if a dump file cannot be written):
+x265 output is not byte-deterministic here: two encodes with identical options differed, so a re-encode does not reproduce a saved
+stream. The probe is deterministic on a saved stream: the probe build run on the saved streams A and C gives CSVs byte-identical
+to `data/probe_720_4s_nosao.csv` and `data/probe_720_4s.csv` (`data/probe_720_4s_nosao_rerun_check.txt`,
+`data/probe_720_4s_rerun_check.txt`).
 
-    mkdir -p $W/dumpA $W/dumpB $W/dumpC
-    $P $W/A.mkv 96 single $W/dumpA > $W/probe_A.csv
-    $P $W/B.mkv 96 single $W/dumpB > $W/probe_B.csv
-    $P $W/C.mkv 96 single $W/dumpC > $W/probe_C.csv
+Saved outputs and the inputs they were produced from (the producing script is named; the inputs are the work-directory streams
+above, their dumps, or the logs in `data/`):
 
-Luma (the Y plane of a yuv420p decode, not a gray conversion):
+- `verify_motion_output.txt`: `verify_motion.py` on stream A (deblocking on), with the Y plane of A.
+- `verify_motion_output_deblock_off.txt`, `verify_motion_output_no_flag_stream_B.txt`: `verify_motion.py` on stream B.
+- `verify_cbf_anchor_output.txt`: `verify_cbf_rule.py` (the pixel anchor mode) on stream B.
+- `verify_output.txt`: `verify_payload.py` on the stream C dumps and `data/x265_720_4s.csv`. `payload_fingerprint_stream_C.txt`: the
+  digest of the stream C payload files (DUMP_DIR is the directory holding its `frame_*.bin` files): `(cd DUMP_DIR && shasum -a 256 frame_*.bin | shasum -a 256)`.
+- `verify_output_stream_D_cqp.txt`: `verify_payload.py` on the stream D dumps and `data/x265_720_4s_cqp30.csv`.
+  `verify_block_qp_output.txt`: `verify_block_qp.py` on the same. `verify_block_qp_negative_control.txt`: `verify_block_qp.py` on the
+  shifted log (`make_shifted_log.py` writes it from `data/x265_720_4s_cqp30.csv`). `payload_fingerprint_stream_D_cqp.txt`: the digest of the
+  stream D payload files (DUMP_DIR as above), `(cd DUMP_DIR && shasum -a 256 frame_*.bin | shasum -a 256)`.
+- `verify_qg_rule_output.txt`: `verify_qg_rule.py` on the stream E dumps. `verify_qg_rule_geometry_stream_E.txt`: `geometry_band.py`
+  on the stream E dumps. `data/stream_E_varying_qp_frames.txt`: `list_varying_qp.py` on the stream E dumps.
+- `verify_cbf_rule_output.txt` (stream A), `verify_cbf_rule_output_tu_depth.txt` (stream F), `verify_cbf_rule_output_1080p.txt`
+  (the first 240 frames of the 1080p file): each from `verify_cbf_rule.py` on the corresponding dumps.
+- `verify_qg_rule_geometry.txt`: `geometry_band.py` on the stream G dumps.
 
-    ffmpeg -i $W/A.mkv -f rawvideo -pix_fmt yuv420p $W/A.yuv && python3 $V/extract_y.py $W/A.yuv 1280 720 $W/A_Y.raw
-    ffmpeg -i $W/B.mkv -f rawvideo -pix_fmt yuv420p $W/B.yuv && python3 $V/extract_y.py $W/B.yuv 1280 720 $W/B_Y.raw
-
-Checks, with the saved output they produce:
-
-    python3 $V/verify_motion.py $W/dumpA $W/A_Y.raw 1280 720 96                  > $V/verify_motion_output.txt
-    python3 $V/verify_motion.py $W/dumpB $W/B_Y.raw 1280 720 96 --deblocking-off > $V/verify_motion_output_deblock_off.txt
-    python3 $V/verify_motion.py $W/dumpB $W/B_Y.raw 1280 720 96                  > $V/verify_motion_output_no_flag_stream_B.txt
-    python3 $V/verify_payload.py $W/dumpC $W/C.csv                               > $V/verify_output.txt
-    (cd $W/dumpC && shasum -a 256 frame_*.bin | shasum -a 256)                  > $V/payload_fingerprint_stream_C.txt
-
-The QP checks use the logs in `data/`, copied from the work directory (a fresh run of the stream C probe with the current build is `data/probe_720_4s_rerun.csv`; `cmp` shows it is
-identical to `data/probe_720_4s.csv`, see `data/probe_720_4s_rerun_check.txt`).
-
-    cp $W/C.csv $V/data/x265_720_4s.csv
-    cp $W/probe_C.csv $V/data/probe_720_4s.csv
-    cp $W/A.csv $V/data/x265_720_4s_nosao.csv
-    cp $W/probe_A.csv $V/data/probe_720_4s_nosao.csv
-
-    python3 $V/qp_vs_x265.py $V/data/x265_720_4s.csv $V/data/probe_720_4s.csv   > $V/verify_qp_output.txt
-
-Stream D (constant-QP mode) for the per-block QP check and its negative control:
-
-    mkdir -p $W/dumpD
-    ffmpeg -i $MASTER -t 4 -an -c:v libx265 -preset medium -pix_fmt yuv420p \
-      -x265-params "qp=30:aq-mode=0:no-cutree=1:no-sao=1:bframes=3:csv=$W/D.csv:csv-log-level=2" $W/D.mkv
-    $P $W/D.mkv 96 single $W/dumpD > $W/probe_D.csv
-    cp $W/D.csv $V/data/x265_720_4s_cqp30.csv
-    python3 $V/verify_block_qp.py $W/dumpD $V/data/x265_720_4s_cqp30.csv > $V/verify_block_qp_output.txt
-    python3 $V/verify_payload.py $W/dumpD $V/data/x265_720_4s_cqp30.csv > $V/verify_output_stream_D_cqp.txt
-    python3 $V/make_shifted_log.py $V/data/x265_720_4s_cqp30.csv 1 $V/data/x265_720_4s_cqp30_shifted.csv
-    python3 $V/verify_block_qp.py $W/dumpD $V/data/x265_720_4s_cqp30_shifted.csv > $V/verify_block_qp_negative_control.txt   # expected FAIL, exit 1
-    (cd $W/dumpD && shasum -a 256 frame_*.bin | shasum -a 256) > $V/payload_fingerprint_stream_D_cqp.txt
-
-The stream C payload set's fingerprint is `fb1431a683ccf61ae34a0d083d38ab374a4289402aee217374ad5bb29e3643df`
-(`payload_fingerprint_stream_C.txt`).
+Each script's usage line states its arguments. The payload dumps are produced by `probe/hevc_coding_probe.c` (single-threaded;
+built against the installed patched library) from the streams above.
