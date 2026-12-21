@@ -1,5 +1,9 @@
 # Performance log
 
+> **ML-era record.** The measurements below were made before the `classical-only` branch (up to commit
+> `eae3ce4`), when the SDK also had the learned (RIFE), hybrid and ensemble (RIFE + classical + AMT-S) methods.
+> Those methods were removed; see `benchmarks/classical_theory.md`.
+
 Measured on the 4-second corpus clips (see `benchmarks/manifest.csv`), one run at a time. Peak memory is the
 maximum resident set size reported by `/usr/bin/time -l`; the encoder runs as a child process and is included.
 

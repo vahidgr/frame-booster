@@ -10,7 +10,6 @@ let supportedInputExtensions = ["mp4", "mov", "m4v", "3gp", "mkv", "webm", "avi"
 struct ContentView: View {
     @State private var inputURL: URL?
     @State private var referenceURL: URL?
-    @State private var method = 3  // 0 learned, 1 classical, 2 hybrid, 3 ensemble (default)
     @State private var runner: FrameBoosterRunner?
     @State private var isProcessing = false
     @State private var isCancelling = false
@@ -60,24 +59,6 @@ struct ContentView: View {
                     }
                     Button("Choose reference (optional)", action: chooseReference)
                         .disabled(isProcessing)
-                }
-                .padding(.vertical, 5)
-            }
-
-            GroupBox("Method") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Picker("Method", selection: $method) {
-                        Text("Ensemble").tag(3)
-                        Text("Hybrid").tag(2)
-                        Text("Learned").tag(0)
-                        Text("Classical").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .disabled(isProcessing)
-                    Text(methodDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 5)
             }
@@ -179,10 +160,10 @@ struct ContentView: View {
         let outputURL = outputExtension == "mkv" || outputExtension == "mp4"
             ? selectedOutputURL
             : selectedOutputURL.appendingPathExtension("mkv")
-        startExport(inputURL: inputURL, outputURL: outputURL, referenceURL: referenceURL, method: method)
+        startExport(inputURL: inputURL, outputURL: outputURL, referenceURL: referenceURL)
     }
 
-    private func startExport(inputURL: URL, outputURL: URL, referenceURL: URL?, method: Int) {
+    private func startExport(inputURL: URL, outputURL: URL, referenceURL: URL?) {
         isProcessing = true
         isCancelling = false
         framesProcessed = 0
@@ -201,7 +182,6 @@ struct ContentView: View {
             inputURL.path,
             outputPath: outputURL.path,
             referencePath: referenceURL?.path,
-            method: method,
             progress: { processed, total in
                 framesProcessed = processed
                 estimatedTotalFrames = total
@@ -222,16 +202,7 @@ struct ContentView: View {
                     showingError = true
                 } else {
                     statusMessage = "Saved to \(outputURL.path)."
-                    let usedLearned = info?["learned"]?.boolValue ?? false
                     var lines: [String] = []
-                    let usedAmt = info?["amt"]?.boolValue ?? false
-                    if method != 1 && !usedLearned {
-                        lines.append("The learned model is missing from this build, so the classical method was used.")
-                    } else if method == 3 && !usedAmt {
-                        lines.append("The AMT model could not be loaded, so the ensemble ran as the hybrid method.")
-                    } else {
-                        lines.append(methodName(method))
-                    }
                     if let info, let text = psnrText(info) {
                         lines.append(text)
                     } else if referenceURL != nil {
@@ -241,24 +212,6 @@ struct ContentView: View {
                 }
             }
         )
-    }
-
-    private var methodDescription: String {
-        switch method {
-        case 1: return "Faster and lighter on memory, with lower quality."
-        case 0: return "Learned model only. Videos larger than 4K use the classical method."
-        case 3: return "Averages three layers: learned, classical and AMT-S with flip and swap variants. Best measured quality (28.2 dB). Non-commercial use only (AMT-S, CC BY-NC-SA)."
-        default: return "Averages the learned and classical results. Uses about 0.4 GB more memory than the learned method."
-        }
-    }
-
-    private func methodName(_ method: Int) -> String {
-        switch method {
-        case 1: return "Method: classical."
-        case 0: return "Method: learned (RIFE)."
-        case 3: return "Method: ensemble (learned, classical and AMT-S)."
-        default: return "Method: hybrid (learned and classical averaged)."
-        }
     }
 
     private func psnrText(_ info: [String: NSNumber]) -> String? {

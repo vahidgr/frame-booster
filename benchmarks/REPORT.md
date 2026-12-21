@@ -1,5 +1,9 @@
 # Benchmark report: football corpus
 
+> **ML-era record.** The measurements below were made before the `classical-only` branch (up to commit
+> `eae3ce4`), when the SDK also had the learned (RIFE), hybrid and ensemble (RIFE + classical + AMT-S) methods.
+> Those methods were removed; see `benchmarks/classical_theory.md`.
+
 Protocol: the even frames of each clip are the input (half the frame rate); the interpolated frames are
 scored against the original odd frames, RGB PSNR, higher is better. Each row of `results.csv` is one
 method on one clip. Wall-clock time includes the process start-up and the model loads.

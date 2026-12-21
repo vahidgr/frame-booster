@@ -7,24 +7,10 @@
 
 namespace framebooster {
 
-// Learned: RIFE v4 (MIT) flows with Core ML, acceleration-corrected synthesis
-// and harmonic occlusion fill. Supports inputs up to 3840x2160 (the sizes in
-// Layout, frame_booster.mm); larger inputs use Classical. Classical: the Metal dense-flow pipeline.
-// Ensemble: the learned and classical results plus AMT-S with flip and swap test-time variants, averaged
-// per pixel. AMT-S is CC BY-NC 4.0 and its weights are not distributed with this project (see NOTICE.md).
-// Falls back to Hybrid when no AMT model is configured.
-enum class Method { Learned, Classical, Hybrid, Ensemble };  // Hybrid averages the learned and classical results
+// Frame interpolation with one method: a Metal dense-flow pipeline (coarse-to-fine optical flow,
+// two-sided synthesis). It works at any frame size; output dimensions must be even.
 
 struct Options {
-    Method method = Method::Ensemble;  // best measured method without the ground truth
-    // Directory holding the Core ML models, named by layout (RIFE_<w>x<h>_s16 and AMT_S_<h>x<w>, as .mlmodelc
-    // or .mlpackage). Empty uses the build-time default: the app folder frame-booster-app/.
-    std::string model_dir;
-    // Optional explicit RIFE model file for any layout (its input shape must match the layout). Empty uses model_dir.
-    std::string model_path;
-    // Optional explicit AMT-S model file for Method::Ensemble. Empty uses FB_AMT_MODEL, then model_dir.
-    // When no AMT model loads, Ensemble runs as Hybrid.
-    std::string amt_model_path;
     // Number of evenly spaced frames to insert between each source pair.
     unsigned inserts = 1;
     // Block search radius, in blocks, at the coarsest pyramid level. With the
@@ -56,8 +42,6 @@ struct Result {
     std::uint64_t input_frames = 0;
     std::uint64_t output_frames = 0;
     bool cancelled = false;
-    bool learned = false;  // true when the learned pipeline produced the output
-    bool amt = false;      // true when the AMT layer was part of the output (Method::Ensemble)
 
     // Set only when a reference was given and it matched the output (same size,
     // at least as many frames) and had at least one interpolated frame to score.

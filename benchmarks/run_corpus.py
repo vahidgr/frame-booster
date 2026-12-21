@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Runs every method on every clip in benchmarks/manifest.csv and appends one row per run to
+"""Runs the classical method on every clip in benchmarks/manifest.csv and appends one row per run to
 benchmarks/results.csv. Finished (clip, method) pairs are skipped, so an interrupted run resumes.
 
 Protocol: the even frames of each clip are the input (half the frame rate); the interpolated frames are
 scored against the odd frames of the original clip (RGB PSNR, sdk/tools/eval_rgb.py).
 Usage: PYTHON=<python with numpy> python3 benchmarks/run_corpus.py [--size 720p|1080p|1440p|4k] [--limit N]
-Run it alone: it is heavy (one model at a time, several GB of memory at 4K).
+Run it alone: it is heavy (one run at a time, several GB of memory at 4K).
 """
 import csv, os, re, subprocess, sys, time
 
@@ -16,7 +16,7 @@ MANIFEST = os.path.join(ROOT, "benchmarks", "manifest.csv")
 RESULTS = os.path.join(ROOT, "benchmarks", "results.csv")
 WORK = os.path.join(ROOT, "benchmarks", ".work")
 PYTHON = os.environ.get("PYTHON", sys.executable)
-METHODS = ["classical", "learned", "hybrid", "ensemble"]
+METHODS = ["classical"]
 FIELDS = ["clip", "size", "origin", "source_fps", "method", "ran_as", "seconds", "psnr_mean", "psnr_min", "status", "error"]
 
 def arg(name):

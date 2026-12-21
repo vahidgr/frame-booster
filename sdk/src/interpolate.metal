@@ -435,177 +435,121 @@ kernel void make_middle(device const uchar4* a [[buffer(0)]],
                     uchar(clamp(round(colour.b), 0.0f, 255.0f)), 255);
 }
 
-// Learned synthesis (RIFE flows). The flow fields are the bidirectional
-// middle-to-frame displacements predicted at t = 0.5: xy = middle -> frame A,
-// zw = middle -> frame B. For another time t they scale linearly. The
-// acceleration term, from the neighbouring pairs' flows, corrects the straight
-// line assumption. Output: blended colour (0..255) and warp disagreement in w.
-struct LearnedParams {
-    uint width;
-    uint height;
-    float t;
-    float accelScale;
-    uint hasPrev;
-    uint hasNext;
-};
+// Posterior-mean synthesis (Step 1). Twelve motion hypotheses per pixel, weighted by exp(-cost / temperature).
+struct HypothesisParams { uint width; uint height; float t; uint compose; float s0; float invTemperature;
+                          float truncation2; float radius; uint hold; uint useBilateral; uint useTemporal;
+                          uint fusion; float noiseVar; };
 
-kernel void learned_synthesis(device const uchar4* a [[buffer(0)]],
-                              device const uchar4* b [[buffer(1)]],
-                              device const float4* flow [[buffer(2)]],
-                              device const float4* prevFlow [[buffer(3)]],
-                              device const float4* nextFlow [[buffer(4)]],
-                              device const float* mask [[buffer(5)]],
-                              device float4* mid [[buffer(6)]],
-                              constant LearnedParams& p [[buffer(7)]],
-                              uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.width || gid.y >= p.height) return;
-    const uint i = gid.y * p.width + gid.x;
-    float2 acceleration = float2(0.0f);
-    if (p.hasPrev != 0 && p.hasNext != 0) {
-        acceleration = prevFlow[i].xy - nextFlow[i].xy;
+constant uint kMaxHypotheses = 18;
+
+// Truncated bilateral SSD over a 5-point cross (centre, +-1 in x, +-1 in y), mean of the 5 terms.
+inline float bilateralCost(device const float* la, device const float* lb, float2 pA, float2 pB,
+                           uint w, uint h, float trunc2) {
+    const float2 o[5] = {float2(0,0), float2(1,0), float2(-1,0), float2(0,1), float2(0,-1)};
+    float s = 0.0f;
+    for (int k = 0; k < 5; k++) {
+        const float d = sampleLinear(la, pA + o[k], w, h) - sampleLinear(lb, pB + o[k], w, h);
+        s += min(d * d, trunc2);
     }
-    // Quadratic motion: displacement corrections are a (t - t^2) / 2 at time t.
-    const float2 correction = p.accelScale * acceleration * (p.t - p.t * p.t) * 0.5f;
-    const float2 fromA = 2.0f * p.t * flow[i].xy + correction;
-    const float2 fromB = 2.0f * (1.0f - p.t) * flow[i].zw + correction;
-    const float2 x = float2(gid);
-    const float3 warpA = sampleRGB(a, x + fromA, p.width, p.height);
-    const float3 warpB = sampleRGB(b, x + fromB, p.width, p.height);
-    const float m = mask[i];
-    const float3 colour = m * warpA + (1.0f - m) * warpB;
-    const float disagreement = (fabs(warpA.x - warpB.x) + fabs(warpA.y - warpB.y) + fabs(warpA.z - warpB.z)) / 3.0f;
-    mid[i] = float4(colour, disagreement);
+    return s * 0.2f;
 }
 
-// One Jacobi step of Laplace's equation. Pixels whose warp disagreement is at
-// or below the threshold stay fixed at their synthesised colour. The others
-// take the mean of their four neighbours, so occluded holes are filled from the
-// visible boundary.
-struct HarmonicParams {
-    uint width;
-    uint height;
-    float threshold;
-};
-
-kernel void harmonic_step(device const float4* synthesised [[buffer(0)]],
-                          device const float4* current [[buffer(1)]],
-                          device float4* next [[buffer(2)]],
-                          constant HarmonicParams& p [[buffer(3)]],
-                          uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.width || gid.y >= p.height) return;
-    const int w = int(p.width);
-    const int h = int(p.height);
-    const int x = int(gid.x);
-    const int y = int(gid.y);
-    const uint i = gid.y * p.width + gid.x;
-    const float4 known = synthesised[i];
-    if (known.w <= p.threshold) {
-        next[i] = float4(known.xyz, known.w);
-        return;
+// Two-sided fusion of one hypothesis (identical to make_middle's fusion==1 path when p.fusion == 1).
+inline float3 fusedColour(device const uchar4* a, device const uchar4* b, device const float* eF,
+                          device const float* eG, float2 pA, float2 pB, constant HypothesisParams& p) {
+    const float3 cA = sampleRGB(a, pA, p.width, p.height);
+    const float3 cB = sampleRGB(b, pB, p.width, p.height);
+    const float errA = sampleLinear(eF, pA, p.width, p.height);
+    const float errB = sampleLinear(eG, pB, p.width, p.height);
+    float wA, wB;
+    if (p.fusion == 2) {                       // Step 5 only
+        const float n2 = 0.5f * p.noiseVar;
+        wA = 1.0f / (n2 + p.t * p.t * errA);
+        wB = 1.0f / (n2 + (1.0f - p.t) * (1.0f - p.t) * errB);
+    } else {
+        wA = (1.0f - p.t) / (p.s0 + errA);
+        wB = p.t / (p.s0 + errB);
     }
-    const float4 left = current[y * w + clampInt(x - 1, 0, w - 1)];
-    const float4 right = current[y * w + clampInt(x + 1, 0, w - 1)];
-    const float4 up = current[clampInt(y - 1, 0, h - 1) * w + x];
-    const float4 down = current[clampInt(y + 1, 0, h - 1) * w + x];
-    next[i] = float4(0.25f * (left.xyz + right.xyz + up.xyz + down.xyz), known.w);
+    return (wA * cA + wB * cB) / (wA + wB);
 }
 
-// Converts the filled colour to 8-bit RGBA.
-kernel void to_rgba(device const float4* src [[buffer(0)]],
-                    device uchar4* out [[buffer(1)]],
-                    constant ImageParams& p [[buffer(2)]],
-                    uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.width || gid.y >= p.height) return;
-    const uint i = gid.y * p.width + gid.x;
-    const float3 c = clamp(round(src[i].xyz), float3(0.0f), float3(255.0f));
-    out[i] = uchar4(uchar(c.x), uchar(c.y), uchar(c.z), 255);
-}
-
-// Multi-scale harmonic fill. The fill is first solved on a quarter-resolution
-// grid, where each Jacobi step spreads information four times as far, and then
-// refined at full resolution. Downsampling averages colour and disagreement
-// over each 4x4 block; upsampling is nearest-neighbour, and the refinement
-// removes its blockiness.
-struct HarmonicScaleParams {
-    uint fullWidth;
-    uint fullHeight;
-    uint lowWidth;
-    uint lowHeight;
-    float threshold;
-};
-
-kernel void harmonic_downsample(device const float4* full [[buffer(0)]],
-                                device float4* low [[buffer(1)]],
-                                constant HarmonicScaleParams& p [[buffer(2)]],
-                                uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.lowWidth || gid.y >= p.lowHeight) return;
-    float3 colour = float3(0.0f);
-    float disagreement = 0.0f;
-    for (uint dy = 0; dy < 4; dy++) {
-        const uint sy = min(gid.y * 4 + dy, p.fullHeight - 1);
-        for (uint dx = 0; dx < 4; dx++) {
-            const uint sx = min(gid.x * 4 + dx, p.fullWidth - 1);
-            const float4 v = full[sy * p.fullWidth + sx];
-            colour += v.xyz;
-            disagreement += v.w;
+// Hypothesis k for output pixel x. Returns false when hypothesis k is disabled.
+// posA/posB: the composed source points of the baseline (as make_middle computes them).
+inline bool hypothesis(uint k, float2 x, uint i, float2 posA, float2 posB,
+                       device const float2* F, device const float2* G, device const float2* M,
+                       device const float2* P, constant HypothesisParams& p,
+                       thread float2& pA, thread float2& pB) {
+    const float t = p.t, s = 1.0f - p.t, R = p.radius;
+    const float2 d[4] = {float2(R, 0), float2(-R, 0), float2(0, R), float2(0, -R)};
+    if (k == 0) { pA = posA; pB = posB; return true; }                                   // baseline pair
+    if (k == 1) { const float2 v = sampleLinear(F, posA, p.width, p.height); pA = x - t * v; pB = x + s * v; return true; }
+    if (k == 2) { const float2 g = sampleLinear(G, posB, p.width, p.height); pA = x + t * g; pB = x - s * g; return true; }
+    if (k <= 6) { const float2 v = sampleLinear(F, posA + d[k - 3], p.width, p.height); pA = x - t * v; pB = x + s * v; return true; }
+    if (k <= 10) { const float2 g = sampleLinear(G, posB + d[k - 7], p.width, p.height); pA = x + t * g; pB = x - s * g; return true; }
+    if (k == 11) { pA = x; pB = x; return true; }                                          // zero vector
+    if (k <= 16) {                                                                        // Step 2
+        if (p.useBilateral == 0) return false;
+        const float2 v = (k == 12) ? M[i] : sampleLinear(M, x + d[k - 13], p.width, p.height);
+        pA = x - t * v; pB = x + s * v; return true;
+    }
+    if (k == 17) {                                                                        // Step 4
+        if (p.useTemporal == 0) return false;
+        // Constant acceleration: D(q) = t (F - Gp)/2 + t^2 (F + Gp)/2 at q; solve x = q + D(q) by fixed point.
+        float2 f = F[i], g = P[i];
+        float2 q = x - (0.5f * t * (f - g) + 0.5f * t * t * (f + g));
+        for (uint c = 1; c < p.compose; ++c) {
+            f = sampleLinear(F, q, p.width, p.height); g = sampleLinear(P, q, p.width, p.height);
+            q = x - (0.5f * t * (f - g) + 0.5f * t * t * (f + g));
         }
+        pA = q; pB = q + sampleLinear(F, q, p.width, p.height); return true;
     }
-    low[gid.y * p.lowWidth + gid.x] = float4(colour / 16.0f, disagreement / 16.0f);
+    return false;
 }
 
-kernel void harmonic_upsample(device const float4* low [[buffer(0)]],
-                              device const float4* full [[buffer(1)]],
-                              device float4* out [[buffer(2)]],
-                              constant HarmonicScaleParams& p [[buffer(3)]],
-                              uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.fullWidth || gid.y >= p.fullHeight) return;
-    const uint i = gid.y * p.fullWidth + gid.x;
-    const uint lx = min(gid.x / 4, p.lowWidth - 1);
-    const uint ly = min(gid.y / 4, p.lowHeight - 1);
-    out[i] = float4(low[ly * p.lowWidth + lx].xyz, full[i].w);
+inline void composedSources(float2 x, uint i, device const float2* F, device const float2* G,
+                            constant HypothesisParams& p, thread float2& posA, thread float2& posB) {
+    posA = x - p.t * F[i];
+    for (uint c = 1; c < p.compose; ++c) posA = x - p.t * sampleLinear(F, posA, p.width, p.height);
+    posB = x - (1.0f - p.t) * G[i];
+    for (uint c = 1; c < p.compose; ++c) posB = x - (1.0f - p.t) * sampleLinear(G, posB, p.width, p.height);
 }
 
-// Averages two 8-bit RGBA canvases into the first one (in place is safe: each thread touches one pixel).
-kernel void average_rgba(device uchar4* a [[buffer(0)]],
-                         device const uchar4* b [[buffer(1)]],
-                         device uchar4* out [[buffer(2)]],
-                         constant ImageParams& p [[buffer(3)]],
-                         uint2 gid [[thread_position_in_grid]]) {
+kernel void synthesize_hypotheses(device const uchar4* a [[buffer(0)]], device const uchar4* b [[buffer(1)]],
+                                  device const float2* F [[buffer(2)]], device const float2* G [[buffer(3)]],
+                                  device const float* eF [[buffer(4)]], device const float* eG [[buffer(5)]],
+                                  device const float* la [[buffer(6)]], device const float* lb [[buffer(7)]],
+                                  device uchar4* out [[buffer(8)]], constant HypothesisParams& p [[buffer(9)]],
+                                  device const float2* M [[buffer(10)]], device const float2* P [[buffer(11)]],
+                                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.width || gid.y >= p.height) return;
     const uint i = gid.y * p.width + gid.x;
-    const uchar4 x = a[i];
-    const uchar4 y = b[i];
-    out[i] = uchar4(uchar((uint(x.r) + uint(y.r) + 1) / 2), uchar((uint(x.g) + uint(y.g) + 1) / 2),
-                    uchar((uint(x.b) + uint(y.b) + 1) / 2), 255);
-}
-
-struct EnsembleParams {
-    uint width;
-    uint height;
-    uint hasClassical;
-    uint hasAmt;
-    float amtCount;  // number of AMT variants summed in amtSum
-};
-
-// Per-pixel mean of the layers that are present: learned (always), classical and AMT. AMT is a planar float
-// sum over its variants (0...1), averaged here over amtCount and scaled to 0...255. Each channel is rounded once, so the result matches
-// the float mean of the layers rather than a chain of 8-bit averages. Learned and output may alias.
-kernel void ensemble_rgba(device const uchar4* learned [[buffer(0)]],
-                          device const uchar4* classical [[buffer(1)]],
-                          device const float* amtSum [[buffer(2)]],
-                          device uchar4* out [[buffer(3)]],
-                          constant EnsembleParams& p [[buffer(4)]],
-                          uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= p.width || gid.y >= p.height) return;
-    const uint i = gid.y * p.width + gid.x;
-    const uchar4 l = learned[i];
-    const uchar4 c = classical[i];
-    const uint n = p.width * p.height;  // amtSum is planar: three planes of n floats, in 0...1 units
-    const float3 a = float3(amtSum[i], amtSum[n + i], amtSum[2 * n + i]) * (255.0f / p.amtCount);
-    float count = 1.0f;
-    float3 sum = float3(l.r, l.g, l.b);
-    if (p.hasClassical) { sum += float3(c.r, c.g, c.b); count += 1.0f; }
-    if (p.hasAmt) { sum += a; count += 1.0f; }
-    const float3 mean = clamp(sum / count + 0.5f, 0.0f, 255.0f);
-    out[i] = uchar4(uchar(mean.x), uchar(mean.y), uchar(mean.z), 255);
+    float3 colour;
+    if (p.hold != 0) {
+        colour = p.t < 0.5f ? float3(a[i].rgb) : float3(b[i].rgb);
+    } else {
+        const float2 x = float2(gid);
+        float2 posA, posB;
+        composedSources(x, i, F, G, p, posA, posB);
+        // Online soft-min (numerically stable): weights exp(-(C_k - C_min) * invTemperature).
+        // Hypothesis 0 is always enabled, so it initialises the running minimum (no infinity sentinel).
+        float2 pA, pB;
+        hypothesis(0, x, i, posA, posB, F, G, M, P, p, pA, pB);
+        float cmin = bilateralCost(la, lb, pA, pB, p.width, p.height, p.truncation2);
+        float sumW = 1.0f;
+        float3 sumC = fusedColour(a, b, eF, eG, pA, pB, p);
+        for (uint k = 1; k < kMaxHypotheses; ++k) {
+            if (!hypothesis(k, x, i, posA, posB, F, G, M, P, p, pA, pB)) continue;
+            const float c = bilateralCost(la, lb, pA, pB, p.width, p.height, p.truncation2);
+            const float3 col = fusedColour(a, b, eF, eG, pA, pB, p);
+            if (c < cmin) {
+                const float scale = exp(-(cmin - c) * p.invTemperature);
+                sumW *= scale; sumC *= scale; cmin = c;
+            }
+            const float w = exp(-(c - cmin) * p.invTemperature);
+            sumW += w; sumC += w * col;
+        }
+        colour = sumC / sumW;
+    }
+    out[i] = uchar4(uchar(clamp(round(colour.r), 0.0f, 255.0f)), uchar(clamp(round(colour.g), 0.0f, 255.0f)),
+                    uchar(clamp(round(colour.b), 0.0f, 255.0f)), 255);
 }

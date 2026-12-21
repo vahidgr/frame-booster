@@ -1,7 +1,5 @@
 #import <Foundation/Foundation.h>
-#import <CoreML/CoreML.h>
 #import <Metal/Metal.h>
-#import <Accelerate/Accelerate.h>
 
 #include "frame_booster.hpp"
 #include <algorithm>
@@ -35,9 +33,6 @@
 #ifndef FB_FFPROBE_PATH
 #define FB_FFPROBE_PATH "ffprobe"
 #endif
-#ifndef FB_MODELS_DIR
-#define FB_MODELS_DIR ""
-#endif
 #ifndef FB_METALLIB_PATH
 #define FB_METALLIB_PATH ""
 #endif
@@ -55,6 +50,10 @@ struct BlockFieldParams { uint32_t width, height, blocksX, blocksY, block; };
 struct MotionParams { uint32_t width, height, blocksX, blocksY, block; int32_t radius; float penalty; uint32_t hasPrediction; };
 struct BoxParams { uint32_t width, height; int32_t radius; uint32_t vertical; };
 struct WarpParams { uint32_t width, height; float t, tau; uint32_t hold, compose, fusion; float s0; };
+struct HypothesisParams { uint32_t width, height; float t; uint32_t compose; float s0; float invTemperature;
+                          float truncation2; float radius; uint32_t hold; uint32_t useBilateral; uint32_t useTemporal;
+                          uint32_t fusion; float noiseVar; };
+static_assert(sizeof(HypothesisParams) == 52, "HypothesisParams must match the Metal layout");
 struct CancelledOperation {};
 
 // Block size, in pixels, for the block search that seeds the dense flow at each level.
@@ -77,8 +76,16 @@ constexpr float kPhotometricWeight = 1.0f;
 // Mean block error above which a pair is treated as a scene cut, and its
 // intermediate frames repeat the nearer source frame instead of blending.
 constexpr double kSceneCutError = 40.0;
+// Posterior-mean synthesis (FB_SYNTH=1): half-size of the hypothesis offsets (half a block, as in OBMC).
+constexpr float kHypothesisRadius = 4.0f;
+// Posterior temperature scale kappa (env FB_KAPPA).
+constexpr float kTemperatureScale = 2.0f;
+// Truncation of the bilateral residual, in noise standard deviations.
+constexpr float kTruncationSigmas = 3.0f;
+// Lower bound of the noise standard deviation, in luma levels.
+constexpr float kMinNoiseSigma = 1.0f;
 
-std::recursive_mutex gpuWorkMutex;  // recursive: hybrid mode runs the classical pass inside a call
+std::recursive_mutex gpuWorkMutex;  // serialises GPU work across concurrent SDK calls
 
 void checkCancellation(const CancellationToken* token) {
     if (token && token->is_cancelled()) throw CancelledOperation{};
@@ -491,8 +498,7 @@ namespace {
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Classical pair engine. It holds the GPU state for one frame size and processes
-// one pair per advance() call, so the classical runner and the hybrid method
-// share the same code and no intermediate file is needed.
+// one pair per advance() call, so the frame loop stays simple and no intermediate file is needed.
 // ---------------------------------------------------------------------------
 struct PyramidLevel { uint32_t width, height, blocksX, blocksY; };
 
@@ -501,6 +507,9 @@ struct ClassicalTuning {
     unsigned lkIters;
     float photometric, s0;
     int32_t searchRadius;
+    unsigned synth;   // 0 = make_middle, 1 = synthesize_hypotheses (default)
+    float kappa;      // posterior temperature scale, used when synth == 1
+    unsigned temporal;  // 1 = (default) constant-acceleration hypothesis from the previous pair (Step 4), used when synth == 1
 };
 
 class ClassicalEngine {
@@ -533,6 +542,7 @@ public:
         solvePipeline_ = pipeline(@"lk_solve");
         consistencyPipeline_ = pipeline(@"flow_consistency");
         warpPipeline_ = pipeline(@"make_middle");
+        hypothesisPipeline_ = pipeline(@"synthesize_hypotheses");
 
         // Coarse-to-fine pyramid: levels halve until the shorter side would drop below minSide.
         const uint32_t shortSide = std::min(width, height);
@@ -556,6 +566,7 @@ public:
         frameB_ = make(bytes_);
         errorForward_ = make(pixels_ * sizeof(float));
         errorBackward_ = make(pixels_ * sizeof(float));
+        prevBackward_ = make(pixels_ * sizeof(float) * 2);
         for (int slot = 0; slot < 2; ++slot) {
             for (unsigned k = 0; k < inserts; ++k) outputs_[slot].push_back(make(bytes_));
         }
@@ -585,6 +596,7 @@ public:
     void start(const uint8_t* rgba, const CancellationToken* cancellation) {
         std::memcpy([frameA_ contents], rgba, bytes_);
         submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodePyramid(enc, frameA_, lumaA_, gradA_); });
+        hasPrevFlow_ = false;
     }
 
     // Next frame. Afterwards output(pairs() - 1, k) holds the k-th inserted frame between
@@ -592,12 +604,22 @@ public:
     void advance(const uint8_t* rgba, const CancellationToken* cancellation) {
         std::memcpy([frameB_ contents], rgba, bytes_);
         submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodeAnalysis(enc); });
+        // Noise scale for the posterior: the mean absolute luma difference at the finest block search, scaled to a
+        // Gaussian standard deviation (E|d| = sigma * sqrt(2/pi)).
+        const size_t fineBlocks = size_t(levels_[0].blocksX) * levels_[0].blocksY;
+        const double mad = 0.5 * (meanMotionError(blockForward_[0], fineBlocks) + meanMotionError(blockBackward_[0], fineBlocks));
+        const double sigma = std::max(double(kMinNoiseSigma), mad * std::sqrt(M_PI / 2.0));
+        noiseVar_ = float(sigma * sigma);
         const double matchError = 0.5 * (meanMotionError(blockForward_[coarse_], coarseBlocks_) +
                                          meanMotionError(blockBackward_[coarse_], coarseBlocks_));
         const bool hold = matchError > kSceneCutError;
         const size_t slot = pairs_ % 2;
         submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodeWarps(enc, slot, hold); });
         holds_[slot] = hold;
+        // The warps above are already encoded, so this pair's backward flow can move to prevBackward_. The next
+        // analysis overwrites flowG_[0] in full, and the next synthesis reads this flow through prevBackward_.
+        std::swap(flowG_[0], prevBackward_);
+        hasPrevFlow_ = !hold;
         std::swap(frameA_, frameB_);
         std::swap(lumaA_, lumaB_);
         std::swap(gradA_, gradB_);
@@ -775,31 +797,56 @@ private:
     void encodeWarps(id<MTLComputeCommandEncoder> enc, size_t slot, bool hold) {
         for (unsigned index = 0; index < inserts_; ++index) {
             const float time = float(index + 1) / float(inserts_ + 1);
-            const WarpParams warp{width_, height_, time, kConsistencyScale, hold ? 1u : 0u,
-                                  tuning_.compose, tuning_.fusion, tuning_.s0};
-            dispatch(enc, warpPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
-                [enc setBuffer:frameA_ offset:0 atIndex:0];
-                [enc setBuffer:frameB_ offset:0 atIndex:1];
-                [enc setBuffer:flowF_[0] offset:0 atIndex:2];
-                [enc setBuffer:flowG_[0] offset:0 atIndex:3];
-                [enc setBuffer:errorForward_ offset:0 atIndex:4];
-                [enc setBuffer:errorBackward_ offset:0 atIndex:5];
-                [enc setBuffer:outputs_[slot][index] offset:0 atIndex:6];
-                [enc setBytes:&warp length:sizeof(warp) atIndex:7];
-            });
+            if (tuning_.synth == 0) {
+                const WarpParams warp{width_, height_, time, kConsistencyScale, hold ? 1u : 0u,
+                                      tuning_.compose, tuning_.fusion, tuning_.s0};
+                dispatch(enc, warpPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
+                    [enc setBuffer:frameA_ offset:0 atIndex:0];
+                    [enc setBuffer:frameB_ offset:0 atIndex:1];
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:2];
+                    [enc setBuffer:flowG_[0] offset:0 atIndex:3];
+                    [enc setBuffer:errorForward_ offset:0 atIndex:4];
+                    [enc setBuffer:errorBackward_ offset:0 atIndex:5];
+                    [enc setBuffer:outputs_[slot][index] offset:0 atIndex:6];
+                    [enc setBytes:&warp length:sizeof(warp) atIndex:7];
+                });
+            } else {
+                const bool useTemporal = tuning_.temporal != 0 && hasPrevFlow_ && !hold;
+                const HypothesisParams hypotheses{width_, height_, time, tuning_.compose, tuning_.s0,
+                                                  1.0f / (2.0f * tuning_.kappa * noiseVar_),
+                                                  kTruncationSigmas * kTruncationSigmas * noiseVar_,
+                                                  kHypothesisRadius, hold ? 1u : 0u, 0u, useTemporal ? 1u : 0u, 1u,
+                                                  noiseVar_};
+                dispatch(enc, hypothesisPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
+                    [enc setBuffer:frameA_ offset:0 atIndex:0];
+                    [enc setBuffer:frameB_ offset:0 atIndex:1];
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:2];
+                    [enc setBuffer:flowG_[0] offset:0 atIndex:3];
+                    [enc setBuffer:errorForward_ offset:0 atIndex:4];
+                    [enc setBuffer:errorBackward_ offset:0 atIndex:5];
+                    [enc setBuffer:lumaA_[0] offset:0 atIndex:6];
+                    [enc setBuffer:lumaB_[0] offset:0 atIndex:7];
+                    [enc setBuffer:outputs_[slot][index] offset:0 atIndex:8];
+                    [enc setBytes:&hypotheses length:sizeof(hypotheses) atIndex:9];
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:10];  // placeholder for flowM (Step 2)
+                    [enc setBuffer:prevBackward_ offset:0 atIndex:11];  // previous pair's backward flow (Step 4)
+                });
+            }
         }
     }
 
     id<MTLCommandQueue> queue_;
     id<MTLComputePipelineState> lumaPipeline_, downsamplePipeline_, gradientPipeline_, blockMotionPipeline_,
         blocksToFlowPipeline_, upsamplePipeline_, productsPipeline_, boxPipeline_, solvePipeline_,
-        consistencyPipeline_, warpPipeline_;
+        consistencyPipeline_, warpPipeline_, hypothesisPipeline_;
     uint32_t width_ = 0, height_ = 0;
+    float noiseVar_ = 16.0f;   // squared noise scale of the current pair (Step 1)
+    bool hasPrevFlow_ = false; // prevBackward_ holds the flow of the previous pair, and that pair was not a cut (Step 4)
     unsigned inserts_ = 0;
     ClassicalTuning tuning_{};
     size_t bytes_ = 0, pixels_ = 0, coarse_ = 0, coarseBlocks_ = 0, pairs_ = 0;
     std::vector<PyramidLevel> levels_;
-    id<MTLBuffer> frameA_, frameB_, errorForward_, errorBackward_;
+    id<MTLBuffer> frameA_, frameB_, errorForward_, errorBackward_, prevBackward_;
     std::vector<id<MTLBuffer>> outputs_[2];
     bool holds_[2] = {false, false};
     std::vector<id<MTLBuffer>> lumaA_, lumaB_, gradA_, gradB_, flowF_, flowG_, products_, productsY_,
@@ -811,221 +858,10 @@ ClassicalTuning classicalTuning(const Options& opt) {
     return ClassicalTuning{envValue("FB_MINSIDE", kMinPyramidSide), envValue("FB_COMPOSE", 2u),
                            envValue("FB_FUSION", 1u), envValue("FB_LKITERS", kLkIterations),
                            envValue("FB_PHOTO", kPhotometricWeight), envValue("FB_S0", 4.0f),
-                           envValue("FB_RADIUS", opt.search_radius)};
+                           envValue("FB_RADIUS", opt.search_radius), envValue("FB_SYNTH", 1u),
+                           envValue("FB_KAPPA", kTemperatureScale), envValue("FB_TEMPORAL", 1u)};
 }
 
-// Learned pipeline: RIFE v4 flows from a Core ML model, then Metal synthesis.
-// ---------------------------------------------------------------------------
-
-// Frame layouts the learned methods support. A video uses the smallest layout that holds it; each layout has its
-// own RIFE and AMT models. canvas = the size frames are padded to; model height = the RIFE input height (a
-// multiple of 64 for the scales used); AMT height = its input height. Scales: RIFE block scales (16,8,4 unless
-// noted) and AMT flow scale (0.25 unless noted) were measured best per size on that size's test clip (see
-// sdk/README.md); the model names carry any non-default scale.
-struct Layout {
-    uint32_t width, height;       // canvas (frame) size
-    uint32_t modelHeight;         // RIFE input height; flows and masks are cropped back to height
-    uint32_t amtHeight;           // AMT input height; its output is cropped back to height
-    const char* rifeName;         // RIFE model stem
-    const char* amtName;          // AMT model stem
-};
-constexpr Layout kLayouts[] = {
-    {1280, 720, 768, 768, "RIFE_1280x768_s8", "AMT_S_768x1280_s05"},
-    {1920, 1080, 1088, 1088, "RIFE_1920x1088_s16", "AMT_S_1088x1920"},
-    {2560, 1440, 1536, 1472, "RIFE_2560x1536_s16", "AMT_S_1472x2560"},
-    {3840, 2160, 2176, 2176, "RIFE_3840x2176_s32", "AMT_S_2176x3840_s0125"},
-};
-// The smallest layout that holds the video, or nullptr when the video is larger than the largest.
-const Layout* chooseLayout(uint32_t width, uint32_t height) {
-    for (const Layout& layout : kLayouts) {
-        if (width <= layout.width && height <= layout.height) return &layout;
-    }
-    return nullptr;
-}
-
-double gProfile[11] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};  // prepare, model, unpack, synthesis, classical, write, prepare-both, amt (seconds)
-inline double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-// Strength of the acceleration correction. 0.5 was the best setting in the
-// benchmark sweep (see sdk/README.md).
-constexpr float kLearnedAccelScale = 1.0f;  // swept on both clips: 1.0 beats 0.5 by 0.2 dB in every mode
-// Warp disagreement, in 8-bit levels, above which a pixel is filled harmonically.
-constexpr float kHarmonicThreshold = 40.0f;
-constexpr unsigned kHarmonicIterations = 5;  // full-resolution refinement after the quarter-resolution solve
-constexpr unsigned kLowHarmonicIterations = 15;  // quarter-resolution solve
-constexpr unsigned kAmtVariantsMax = 4;  // plain, swapped, swapped and flipped, flipped
-
-struct LearnedParams { uint32_t width, height; float t, accelScale; uint32_t hasPrev, hasNext; };
-struct HarmonicParams { uint32_t width, height; float threshold; };
-struct EnsembleParams { uint32_t width, height, hasClassical, hasAmt; float amtCount; };
-struct HarmonicScale { uint32_t fullWidth, fullHeight, lowWidth, lowHeight; float threshold; };
-
-MLModel* loadCoreMLModel(const std::string& configured) {
-    if (configured.empty()) return nil;
-    NSString* path = [NSString stringWithUTF8String:configured.c_str()];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
-    NSError* error = nil;
-    // A compiled .mlmodelc loads directly; an .mlpackage is compiled first.
-    NSURL* compiled = [path hasSuffix:@".mlmodelc"]
-        ? [NSURL fileURLWithPath:path]
-        : [MLModel compileModelAtURL:[NSURL fileURLWithPath:path] error:&error];
-    if (!compiled) return nil;
-    MLModelConfiguration* configuration = [[MLModelConfiguration alloc] init];
-    // The GPU alone is about 2x faster than automatic placement for this model (measured; see sdk/README.md).
-    configuration.computeUnits = MLComputeUnitsCPUAndGPU;
-    if (const char* units = std::getenv("FB_COMPUTE_UNITS")) {  // benchmarking switch only
-        const std::string choice = units;
-        if (choice == "gpu") configuration.computeUnits = MLComputeUnitsCPUAndGPU;
-        else if (choice == "cpu") configuration.computeUnits = MLComputeUnitsCPUOnly;
-        else if (choice == "ane") configuration.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
-    }
-    return [MLModel modelWithContentsOfURL:compiled configuration:configuration error:&error];
-}
-
-// RIFE from an explicit path or the build-time default. Returns nil when the input shape is not the
-// one this code expects, so the learned methods fall back to classical instead of failing mid-video.
-// Model files are looked up by stem in the model directory: <stem>.mlmodelc, then <stem>.mlpackage.
-std::string modelFile(const std::string& directory, const char* stem) {
-    for (const char* extension : {".mlmodelc", ".mlpackage"}) {
-        const std::string candidate = directory + "/" + stem + extension;
-        if ([[NSFileManager defaultManager] fileExistsAtPath:[NSString stringWithUTF8String:candidate.c_str()]]) return candidate;
-    }
-    return "";
-}
-
-MLModel* loadLearnedModel(const Layout& L, const std::string& override, const std::string& directory) {
-    const std::string path = override.empty() ? modelFile(directory, L.rifeName) : override;
-    MLModel* model = loadCoreMLModel(path);
-    if (!model) return nil;
-    NSArray<NSNumber*>* shape = model.modelDescription.inputDescriptionsByName[@"img0"].multiArrayConstraint.shape;
-    if (shape.count != 4 || shape[2].unsignedIntValue != L.modelHeight || shape[3].unsignedIntValue != L.width) return nil;
-    return model;
-}
-
-// AMT-S from an explicit path or FB_AMT_MODEL. Returns nil when unset or when its input shape is not the
-// one this code was written for, so the ensemble falls back instead of failing mid-video.
-MLModel* loadAmtModel(const Layout& L, const std::string& override, const std::string& directory) {
-    std::string configured = override;
-    if (configured.empty()) {
-        if (const char* env = std::getenv("FB_AMT_MODEL")) configured = env;
-    }
-    if (configured.empty()) configured = modelFile(directory, L.amtName);
-    MLModel* model = loadCoreMLModel(configured);
-    if (!model) return nil;
-    MLFeatureDescription* input = model.modelDescription.inputDescriptionsByName[@"img0"];
-    NSArray<NSNumber*>* shape = input.multiArrayConstraint.shape;
-    if (shape.count != 4 || shape[2].unsignedIntValue != L.amtHeight || shape[3].unsignedIntValue != L.width) return nil;
-    return model;
-}
-
-// Pads a decoded RGBA frame to the model canvas by repeating its edge pixels.
-void padToCanvas(const Layout& L, const uint8_t* source, uint32_t width, uint32_t height, uint8_t* canvas) {
-    for (uint32_t y = 0; y < L.height; ++y) {
-        const uint32_t sy = std::min(y, height - 1);
-        for (uint32_t x = 0; x < L.width; ++x) {
-            const uint32_t sx = std::min(x, width - 1);
-            std::memcpy(canvas + (size_t(y) * L.width + x) * 4,
-                        source + (size_t(sy) * width + sx) * 4, 4);
-        }
-    }
-}
-
-void fillPlanarInput(const Layout& L, MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip);
-
-// Planar float input (1, 3, H, W) in 0...1 from a canvas-sized RGBA frame.
-MLMultiArray* makeModelInput(const Layout& L, const uint8_t* canvas) {
-    NSError* error = nil;
-    MLMultiArray* array = [[MLMultiArray alloc] initWithShape:@[@1, @3, @(L.modelHeight), @(L.width)]
-                                                     dataType:MLMultiArrayDataTypeFloat32 error:&error];
-    if (!array) throw std::runtime_error("Could not allocate the model input");
-    fillPlanarInput(L, array, canvas, L.modelHeight, false);
-    return array;
-}
-
-// Fills an AMT input (1, 3, L.amtHeight, L.width) in 0...1 from a canvas frame, one row at a time with
-// Accelerate: each channel is converted from interleaved bytes, scaled, and mirrored for flips. Rows below the
-// canvas repeat its last row (the model needs the padded height).
-void fillPlanarInput(const Layout& L, MLMultiArray* array, const uint8_t* canvas, uint32_t height, bool flip) {
-    float* planes = static_cast<float*>(array.dataPointer);
-    const size_t width = L.width;
-    const size_t planeSize = size_t(height) * width;
-    const float scale = 1.0f / 255.0f;
-    for (size_t c = 0; c < 3; ++c) {
-        for (uint32_t y = 0; y < height; ++y) {
-            const uint32_t sy = std::min(y, L.height - 1);
-            float* row = planes + c * planeSize + size_t(y) * width;
-            vDSP_vfltu8(canvas + size_t(sy) * width * 4 + c, 4, row, 1, width);
-            vDSP_vsmul(row, 1, &scale, row, 1, width);
-            if (flip) vDSP_vrvrs(row, 1, width);
-        }
-    }
-}
-
-// Adds one AMT prediction (1, 3, L.amtHeight, L.width, in 0...1) to the planar float sum (three planes of
-// canvas pixels) over the canvas rows, with vector adds. A flipped prediction is mirrored back into place.
-void accumulateAmt(const Layout& L, MLMultiArray* mid, float* sum, bool flip) {
-    const size_t width = L.width;
-    const size_t planeSize = size_t(L.amtHeight) * width;
-    const size_t canvasPixels = size_t(L.width) * L.height;
-    const bool half = mid.dataType == MLMultiArrayDataTypeFloat16;
-    if ((!half && mid.dataType != MLMultiArrayDataTypeFloat32) || mid.strides[3].integerValue != 1 ||
-        mid.strides[2].integerValue != NSInteger(width)) {
-        throw std::runtime_error("Unexpected AMT output layout");
-    }
-    static thread_local std::vector<float> row;
-    row.resize(width);
-    for (size_t c = 0; c < 3; ++c) {
-        for (uint32_t y = 0; y < L.height; ++y) {
-            // Model output is float16 in the shipped model: widen each row, then add (vector operations).
-            const size_t offset = c * planeSize + size_t(y) * width;
-            const float* src;
-            if (half) {
-                const __fp16* halfRow = static_cast<const __fp16*>(mid.dataPointer) + offset;
-                for (size_t x = 0; x < width; ++x) row[x] = float(halfRow[x]);  // vectorised by the compiler
-            } else {
-                std::memcpy(row.data(), static_cast<const float*>(mid.dataPointer) + offset, width * sizeof(float));
-            }
-            if (flip) vDSP_vrvrs(row.data(), 1, width);
-            src = row.data();
-            float* dst = sum + c * canvasPixels + size_t(y) * width;
-            vDSP_vadd(src, 1, dst, 1, dst, 1, width);
-        }
-    }
-}
-
-// Reads a model output array into the flow buffer (float4 per pixel: F0.xy, F1.zw)
-// and the mask buffer, honouring the array's strides and float16 output.
-void unpackModelOutputs(const Layout& L, MLMultiArray* flow, MLMultiArray* mask, float* flowOut, float* maskOut) {
-    // Both outputs are planar with contiguous planes in the shipped model (C order). Read them through
-    // typed pointers, converting float16 when needed, and interleave into per-pixel float4 for the GPU.
-    const size_t pixels = size_t(L.width) * L.height;  // canvas rows; the model's extra rows are dropped
-    const NSInteger planeStride = flow.strides[1].integerValue;
-    const bool flowHalf = flow.dataType == MLMultiArrayDataTypeFloat16;
-    const bool maskHalf = mask.dataType == MLMultiArrayDataTypeFloat16;
-    const bool contiguous = flow.strides[3].integerValue == 1 && flow.strides[2].integerValue == L.width &&
-                          planeStride == NSInteger(size_t(L.modelHeight) * L.width) && mask.strides[3].integerValue == 1 &&
-                          mask.strides[2].integerValue == L.width;
-    if (!contiguous) throw std::runtime_error("Unexpected model output layout");
-    for (size_t c = 0; c < 4; ++c) {
-        float* dst = flowOut + c;
-        if (flowHalf) {
-            const __fp16* src = static_cast<const __fp16*>(flow.dataPointer) + c * planeStride;
-            for (size_t i = 0; i < pixels; ++i) dst[i * 4] = float(src[i]);
-        } else {
-            const float* src = static_cast<const float*>(flow.dataPointer) + c * planeStride;
-            for (size_t i = 0; i < pixels; ++i) dst[i * 4] = src[i];
-        }
-    }
-    if (maskHalf) {
-        const __fp16* src = static_cast<const __fp16*>(mask.dataPointer);
-        for (size_t i = 0; i < pixels; ++i) maskOut[i] = float(src[i]);
-    } else {
-        std::memcpy(maskOut, mask.dataPointer, pixels * sizeof(float));
-    }
-}
-
-// Learned interpolation. Pairs are processed with a three-frame window: the
-// flow for pair q is computed when frame q+1 arrives, and pair q-1 is
-// synthesised then, because its acceleration needs the flows on both sides.
 // Output encoding arguments. Lossless mode writes FFV1 Matroska (exact frames, for measuring synthesis);
 // otherwise the encoder in opt is used, as MP4 or Matroska.
 std::string videoEncodeArgs(const Options& opt, bool mp4Output) {
@@ -1049,387 +885,6 @@ std::string videoEncodeArgs(const Options& opt, bool mp4Output) {
     }
     return "-map '1:s?' -c:a copy -c:s copy -c:v " + quote(opt.encoder) +
            " -preset " + quote(opt.preset) + " -crf " + quote(opt.quality) + paramsArg + " -pix_fmt yuv420p -f matroska ";
-}
-
-Result runLearned(const Layout& L, MLModel* model, const std::string& input, const std::string& output,
-                  uint32_t width, uint32_t height, double fps, const std::string& outputRate,
-                  uint64_t estimatedFrames, bool mp4Output, const std::string& ffmpeg,
-                  const Options& opt, const ProgressCallback& progress, const CancellationToken* cancellation,
-                  ReferenceScorer& scorer, bool classicalBlend, MLModel* amtModel) {
-    Result result{width, height, fps, fps * (opt.inserts + 1), 0, 0, false, true};
-    const bool useAmt = amtModel != nil;
-    result.amt = useAmt;
-    // Post-processing settings. Defaults are the tuned values; FB_ACCEL and FB_HARM override them for experiments.
-    const float accelScale = envValue("FB_ACCEL", kLearnedAccelScale);
-    const float harmThreshold = envValue("FB_HARM", kHarmonicThreshold);
-    const unsigned harmLow = envValue("FB_HLOW", kLowHarmonicIterations);
-    const unsigned harmFull = envValue("FB_HFULL", kHarmonicIterations);
-    std::string temporaryOutput = temporaryOutputPath(output);
-    ChildPipe decoder, encoder;
-    try {
-        removeFile(temporaryOutput);
-        const std::string decodeCommand = quote(ffmpeg) + " -v error -i " + quote(input) +
-            " -map 0:v:0 -fps_mode passthrough -f rawvideo -pix_fmt rgba -";
-        std::string encodeCommand = quote(ffmpeg) + " -y -v error -f rawvideo -pixel_format rgba -video_size " +
-            std::to_string(width) + "x" + std::to_string(height) + " -framerate " + outputRate +
-            " -i - -i " + quote(input) + " -map 0:v:0 -map '1:a?' ";
-        encodeCommand += videoEncodeArgs(opt, mp4Output);
-        encodeCommand += quote(temporaryOutput);
-        decoder = ChildPipe::start(decodeCommand, "r");
-        encoder = ChildPipe::start(encodeCommand, "w");
-
-        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-        if (!device) throw std::runtime_error("No Metal GPU is available");
-        NSError* error = nil;
-        NSString* libraryPath = [[NSBundle mainBundle] pathForResource:@"default" ofType:@"metallib"];
-        if (!libraryPath && std::strlen(FB_METALLIB_PATH)) libraryPath = [NSString stringWithUTF8String:FB_METALLIB_PATH];
-        if (!libraryPath) throw std::runtime_error("Could not find the Metal shader library in the app bundle");
-        id<MTLLibrary> library = [device newLibraryWithURL:[NSURL fileURLWithPath:libraryPath] error:&error];
-        if (!library) throw std::runtime_error("Could not load Metal library");
-        auto pipeline = [&](NSString* name) {
-            id<MTLFunction> function = [library newFunctionWithName:name];
-            if (!function) throw std::runtime_error(std::string("Metal shader function is missing: ") + [name UTF8String]);
-            id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:function error:&error];
-            if (!state) throw std::runtime_error(std::string("Could not create Metal pipeline: ") + [name UTF8String]);
-            return state;
-        };
-        id<MTLComputePipelineState> synthesisPipeline = pipeline(@"learned_synthesis");
-        id<MTLComputePipelineState> harmonicPipeline = pipeline(@"harmonic_step");
-        id<MTLComputePipelineState> rgbaPipeline = pipeline(@"to_rgba");
-        id<MTLComputePipelineState> harmonicDownPipeline = pipeline(@"harmonic_downsample");
-        id<MTLComputePipelineState> harmonicUpPipeline = pipeline(@"harmonic_upsample");
-        id<MTLComputePipelineState> averagePipeline = pipeline(@"average_rgba");
-        id<MTLComputePipelineState> ensemblePipeline = pipeline(@"ensemble_rgba");
-        id<MTLCommandQueue> queue = [device newCommandQueue];
-        std::unique_ptr<ClassicalEngine> classical;
-        // FB_NO_CLASSICAL=1 leaves the classical layer out of the ensemble (benchmarking only).
-        if (classicalBlend && !(useAmt && envValue("FB_NO_CLASSICAL", 0u) != 0)) {
-            classical = std::make_unique<ClassicalEngine>(device, library, queue, L.width, L.height,
-                                                          opt.inserts, classicalTuning(opt));
-        }
-
-        const size_t canvasBytes = size_t(L.width) * L.height * 4;
-        const size_t canvasPixels = size_t(L.width) * L.height;
-        auto makeBuffer = [&](size_t length) {
-            return [device newBufferWithLength:length options:MTLResourceStorageModeShared];
-        };
-        id<MTLBuffer> frameA = makeBuffer(canvasBytes), frameB = makeBuffer(canvasBytes);
-        id<MTLBuffer> synthesised = makeBuffer(canvasPixels * 16);
-        id<MTLBuffer> harmonicEven = makeBuffer(canvasPixels * 16), harmonicOdd = makeBuffer(canvasPixels * 16);
-        const size_t lowPixels = size_t((L.width / 4)) * (L.height / 4);
-        id<MTLBuffer> lowFixed = makeBuffer(lowPixels * 16), lowEven = makeBuffer(lowPixels * 16), lowOdd = makeBuffer(lowPixels * 16);
-        std::vector<id<MTLBuffer>> flows, masks, outputs;
-        for (int slot = 0; slot < 3; ++slot) {
-            flows.push_back(makeBuffer(canvasPixels * 16));
-            masks.push_back(makeBuffer(canvasPixels * 4));
-        }
-        for (unsigned index = 0; index < opt.inserts; ++index) outputs.push_back(makeBuffer(canvasBytes));
-        // AMT state: per-pair float sum of the variants (0...255 units, three floats per pixel) and two
-        // reusable model inputs.
-        // Two AMT accumulators: pair p is written while pair p-1 is still being blended.
-        std::vector<id<MTLBuffer>> amtSums;
-        if (useAmt) { amtSums.push_back(makeBuffer(canvasPixels * 12)); amtSums.push_back(makeBuffer(canvasPixels * 12)); }
-        MLMultiArray* amtInputA = nil;
-        MLMultiArray* amtInputB = nil;
-        MLMultiArray* amtFlipA = nil;
-        MLMultiArray* amtFlipB = nil;
-        // Number of AMT variants per pair: 1 (plain), 2 (plain and swapped), 3 or 4 (adds flips).
-        // The default of 1 is the fastest; 2 adds 0.02 dB for about 20% more time (see sdk/README.md).
-        const unsigned amtVariants = std::clamp(envValue("FB_AMT_VARIANTS", 1u), 1u, kAmtVariantsMax);
-        if (useAmt) {
-            NSError* arrayError = nil;
-            NSArray* shape = @[@1, @3, @(L.amtHeight), @(L.width)];
-            amtInputA = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
-            amtInputB = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
-            if (!amtInputA || !amtInputB) throw std::runtime_error("Could not allocate the AMT input");
-            if (amtVariants > 2) {
-                amtFlipA = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
-                amtFlipB = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&arrayError];
-                if (!amtFlipA || !amtFlipB) throw std::runtime_error("Could not allocate the AMT flip input");
-            }
-        }
-
-        // Three-frame window of canvas RGBA frames and their model inputs.
-        std::vector<std::vector<uint8_t>> window(3);  // canvas RGBA frames, three-slot ring
-        std::vector<uint8_t> decoded(size_t(width) * height * 4);
-        auto readInto = [&](size_t index) -> bool {
-            if (!readFrame(decoder.stream(), decoded, cancellation)) return false;
-            const double t0 = nowSeconds();
-            window[index % 3].resize(canvasBytes);
-            padToCanvas(L, decoded.data(), width, height, window[index % 3].data());
-            gProfile[0] += nowSeconds() - t0;
-            return true;
-        };
-        std::vector<uint8_t> cropped(size_t(width) * height * 4);
-        // partnerBuffer: average the crop with this canvas buffer (inserted frames only). Original
-        // frames pass through unchanged.
-        auto writeCanvasFrame = [&](id<MTLBuffer> buffer, id<MTLBuffer> partnerBuffer) {
-            const double tWrite = nowSeconds();
-            const uint8_t* source = static_cast<const uint8_t*>([buffer contents]);
-            for (uint32_t y = 0; y < height; ++y) {
-                std::memcpy(cropped.data() + size_t(y) * width * 4, source + size_t(y) * L.width * 4, size_t(width) * 4);
-            }
-            if (partnerBuffer) {
-                const uint8_t* other = static_cast<const uint8_t*>([partnerBuffer contents]);
-                for (uint32_t y = 0; y < height; ++y) {
-                    uint8_t* row = cropped.data() + size_t(y) * width * 4;
-                    const uint8_t* partnerRow = other + size_t(y) * L.width * 4;
-                    for (size_t i = 0; i < size_t(width) * 4; ++i) {
-                        row[i] = static_cast<uint8_t>((int(row[i]) + int(partnerRow[i]) + 1) / 2);
-                    }
-                }
-            }
-            if (fwrite(cropped.data(), 1, cropped.size(), encoder.stream()) != cropped.size() || fflush(encoder.stream()) != 0) {
-                throw std::runtime_error("Failed writing encoded frame");
-            }
-            scorer.add(cropped.data(), result.output_frames, cancellation);
-            result.output_frames++;
-            gProfile[5] += nowSeconds() - tWrite;
-        };
-        auto writeWindowFrame = [&](size_t index) {
-            std::memcpy([frameA contents], window[index % 3].data(), canvasBytes);
-            writeCanvasFrame(frameA, nil);
-        };
-
-        // Flow of pair q from frames q and q+1.
-        auto computeFlow = [&](size_t q) {
-            @autoreleasepool {
-                const double t0model = nowSeconds();
-                // Planar inputs are rebuilt per pair rather than cached, which saves about 130 MB of RAM.
-                const double tPrep = nowSeconds();
-                MLMultiArray* img0 = makeModelInput(L, window[q % 3].data());
-                MLMultiArray* img1 = makeModelInput(L, window[(q + 1) % 3].data());
-                gProfile[6] += nowSeconds() - tPrep;
-                NSDictionary* features = @{@"img0": img0, @"img1": img1};
-                NSError* error = nil;
-                MLDictionaryFeatureProvider* provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:features error:&error];
-                id<MLFeatureProvider> prediction = [model predictionFromFeatures:provider error:&error];
-                if (!prediction) throw std::runtime_error("The learned model failed to run");
-                MLMultiArray* flow = [prediction featureValueForName:@"flow"].multiArrayValue;
-                MLMultiArray* mask = [prediction featureValueForName:@"mask"].multiArrayValue;
-                const double t1 = nowSeconds();
-                gProfile[1] += t1 - t0model;
-                unpackModelOutputs(L, flow, mask, static_cast<float*>([flows[q % 3] contents]),
-                                   static_cast<float*>([masks[q % 3] contents]));
-                gProfile[2] += nowSeconds() - t1;
-            }
-        };
-
-        // AMT-S layer for pair p: four variants (plain, swapped, flipped, swapped and flipped), summed into
-        // amtSum. Runs before the pair's GPU work, one model prediction at a time.
-        auto runAmtPair = [&](size_t p) {
-            const double t0 = nowSeconds();
-            @autoreleasepool {
-                float* sum = static_cast<float*>([amtSums[p % 2] contents]);
-                std::memset(sum, 0, canvasPixels * 12);
-                const uint8_t* a = window[p % 3].data();
-                const uint8_t* b = window[(p + 1) % 3].data();
-                // Each frame is converted once per orientation, then the four variants reuse the arrays.
-                const double tf = nowSeconds();
-                fillPlanarInput(L, amtInputA, a, L.amtHeight, false);
-                fillPlanarInput(L, amtInputB, b, L.amtHeight, false);
-                if (amtVariants > 2) {
-                    fillPlanarInput(L, amtFlipA, a, L.amtHeight, true);
-                    fillPlanarInput(L, amtFlipB, b, L.amtHeight, true);
-                }
-                gProfile[8] += nowSeconds() - tf;
-                struct Variant { MLMultiArray* first; MLMultiArray* second; bool flip; };
-                const Variant variants[kAmtVariantsMax] = {
-                    {amtInputA, amtInputB, false}, {amtInputB, amtInputA, false},
-                    {amtFlipB, amtFlipA, true}, {amtFlipA, amtFlipB, true}};  // swapped-flipped, flipped
-                for (unsigned index = 0; index < amtVariants; ++index) {
-                    const Variant& v = variants[index];
-                    NSDictionary* features = @{@"img0": v.first, @"img1": v.second};
-                    NSError* error = nil;
-                    MLDictionaryFeatureProvider* provider = [[MLDictionaryFeatureProvider alloc] initWithDictionary:features error:&error];
-                    const double tp = nowSeconds();
-                    id<MLFeatureProvider> prediction = [amtModel predictionFromFeatures:provider error:&error];
-                    if (!prediction) throw std::runtime_error("The AMT model failed to run");
-                    MLMultiArray* mid = [prediction featureValueForName:@"mid"].multiArrayValue;
-                    gProfile[9] += nowSeconds() - tp;
-                    const double ta = nowSeconds();
-                    accumulateAmt(L, mid, sum, v.flip);
-                    gProfile[10] += nowSeconds() - ta;
-                }
-            }
-            gProfile[7] += nowSeconds() - t0;
-        };
-
-        // Synthesises the inserted frames of pair p. flowCount is the number of
-        // flows computed so far, so flow p+1 exists when p + 2 <= flowCount.
-        auto synthesisePair = [&](size_t p, size_t flowCount) {
-            writeWindowFrame(p);
-            const bool hasPrev = p >= 1;
-            const bool hasNext = p + 2 <= flowCount;
-            std::memcpy([frameA contents], window[p % 3].data(), canvasBytes);
-            std::memcpy([frameB contents], window[(p + 1) % 3].data(), canvasBytes);
-            id<MTLCommandBuffer> commandBuffer = [queue commandBuffer];
-            id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
-            if (!commandBuffer || !encoder) throw std::runtime_error("Could not create a Metal command encoder");
-            const MTLSize grid = MTLSizeMake(L.width, L.height, 1);
-            const MTLSize tile = MTLSizeMake(8, 8, 1);
-            auto dispatch = [&](id<MTLComputePipelineState> state, MTLSize size, const auto& bind) {
-                [encoder setComputePipelineState:state];
-                bind();
-                [encoder dispatchThreads:size threadsPerThreadgroup:tile];
-                [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
-            };
-            const size_t current = p % 3, previous = (p + 2) % 3, next = (p + 1) % 3;
-            for (unsigned index = 0; index < opt.inserts; ++index) {
-                const float t = float(index + 1) / float(opt.inserts + 1);
-                const LearnedParams params{L.width, L.height, t, accelScale,
-                                           hasPrev ? 1u : 0u, hasNext ? 1u : 0u};
-                dispatch(synthesisPipeline, grid, [&] {
-                    [encoder setBuffer:frameA offset:0 atIndex:0];
-                    [encoder setBuffer:frameB offset:0 atIndex:1];
-                    [encoder setBuffer:flows[current] offset:0 atIndex:2];
-                    [encoder setBuffer:flows[hasPrev ? previous : current] offset:0 atIndex:3];
-                    [encoder setBuffer:flows[hasNext ? next : current] offset:0 atIndex:4];
-                    [encoder setBuffer:masks[current] offset:0 atIndex:5];
-                    [encoder setBuffer:synthesised offset:0 atIndex:6];
-                    [encoder setBytes:&params length:sizeof(params) atIndex:7];
-                });
-                // Harmonic fill: quarter-resolution solve, nearest upsampling, full-resolution refinement.
-                const HarmonicScale scale{L.width, L.height, (L.width / 4), (L.height / 4), harmThreshold};
-                const MTLSize lowGrid = MTLSizeMake((L.width / 4), (L.height / 4), 1);
-                const HarmonicParams lowParams{(L.width / 4), (L.height / 4), harmThreshold};
-                dispatch(harmonicDownPipeline, lowGrid, [&] {
-                    [encoder setBuffer:synthesised offset:0 atIndex:0];
-                    [encoder setBuffer:lowFixed offset:0 atIndex:1];
-                    [encoder setBytes:&scale length:sizeof(scale) atIndex:2];
-                });
-                id<MTLBuffer> lowSource = lowFixed;
-                for (unsigned iteration = 0; iteration < harmLow; ++iteration) {
-                    id<MTLBuffer> target = (iteration % 2 == 0) ? lowEven : lowOdd;
-                    dispatch(harmonicPipeline, lowGrid, [&] {
-                        [encoder setBuffer:lowFixed offset:0 atIndex:0];
-                        [encoder setBuffer:lowSource offset:0 atIndex:1];
-                        [encoder setBuffer:target offset:0 atIndex:2];
-                        [encoder setBytes:&lowParams length:sizeof(lowParams) atIndex:3];
-                    });
-                    lowSource = target;
-                }
-                dispatch(harmonicUpPipeline, grid, [&] {
-                    [encoder setBuffer:lowSource offset:0 atIndex:0];
-                    [encoder setBuffer:synthesised offset:0 atIndex:1];
-                    [encoder setBuffer:harmonicEven offset:0 atIndex:2];
-                    [encoder setBytes:&scale length:sizeof(scale) atIndex:3];
-                });
-                const HarmonicParams harmonic{L.width, L.height, harmThreshold};
-                id<MTLBuffer> source = harmonicEven;
-                for (unsigned iteration = 0; iteration < harmFull; ++iteration) {
-                    id<MTLBuffer> target = (iteration % 2 == 0) ? harmonicOdd : harmonicEven;
-                    dispatch(harmonicPipeline, grid, [&] {
-                        [encoder setBuffer:synthesised offset:0 atIndex:0];
-                        [encoder setBuffer:source offset:0 atIndex:1];
-                        [encoder setBuffer:target offset:0 atIndex:2];
-                        [encoder setBytes:&harmonic length:sizeof(harmonic) atIndex:3];
-                    });
-                    source = target;
-                }
-                dispatch(rgbaPipeline, grid, [&] {
-                    [encoder setBuffer:source offset:0 atIndex:0];
-                    [encoder setBuffer:outputs[index] offset:0 atIndex:1];
-                    const ImageParams image{L.width, L.height};
-                    [encoder setBytes:&image length:sizeof(image) atIndex:2];
-                });
-                if (useAmt) {
-                    // Ensemble: mean of the learned, classical and AMT layers, rounded once, on the GPU.
-                    dispatch(ensemblePipeline, grid, [&] {
-                        [encoder setBuffer:outputs[index] offset:0 atIndex:0];
-                        [encoder setBuffer:classical ? classical->output(p, index) : outputs[index] offset:0 atIndex:1];
-                        [encoder setBuffer:amtSums[p % 2] offset:0 atIndex:2];
-                        [encoder setBuffer:outputs[index] offset:0 atIndex:3];
-                        const EnsembleParams params{L.width, L.height, classical ? 1u : 0u, 1u, float(amtVariants)};
-                        [encoder setBytes:&params length:sizeof(params) atIndex:4];
-                    });
-                } else if (classical) {
-                    // Hybrid: average the learned frame with the classical frame, on the GPU.
-                    dispatch(averagePipeline, grid, [&] {
-                        [encoder setBuffer:outputs[index] offset:0 atIndex:0];
-                        [encoder setBuffer:classical->output(p, index) offset:0 atIndex:1];
-                        [encoder setBuffer:outputs[index] offset:0 atIndex:2];
-                        const ImageParams image{L.width, L.height};
-                        [encoder setBytes:&image length:sizeof(image) atIndex:3];
-                    });
-                }
-            }
-            const double tSynth = nowSeconds();
-            finishComputeBatch(commandBuffer, encoder, cancellation);
-            gProfile[3] += nowSeconds() - tSynth;
-            for (unsigned index = 0; index < opt.inserts; ++index) {
-                writeCanvasFrame(outputs[index], nil);
-            }
-        };
-
-        // Frame 0 and the streaming loop.
-        checkCancellation(cancellation);
-        if (!readInto(0)) throw std::runtime_error("Input video contains no frames");
-        if (classical) classical->start(window[0].data(), cancellation);
-        result.input_frames = 1;
-        if (progress) progress(1, estimatedFrames);
-        size_t last = 0;
-        const bool overlap = envValue("FB_OVERLAP", 1u) != 0;
-        while (true) {
-            // Drain Objective-C temporaries (Core ML and Metal objects) every frame; without this
-            // pool they accumulate for the whole video and memory grows with its length.
-            @autoreleasepool {
-                checkCancellation(cancellation);
-                if (!readInto(last + 1)) break;
-                last++;
-                result.input_frames++;
-                if (progress) progress(result.input_frames, estimatedFrames);
-                // The classical pass, the flow for pair last-1 and the AMT pass for pair last-1 are independent
-                // (each needs only frames last-1 and last). They run concurrently on worker threads unless
-                // FB_OVERLAP=0 selects the sequential order. Pair last-1's AMT result is consumed next iteration.
-                const double tCl = nowSeconds();
-                std::future<void> amtPending;
-                if (useAmt) {
-                    amtPending = std::async(std::launch::async, [&, q = last - 1] { runAmtPair(q); });
-                }
-                if (classical && overlap) {
-                    std::future<void> classicalPending = std::async(std::launch::async, [&, frameIndex = last] {
-                        @autoreleasepool { classical->advance(window[frameIndex % 3].data(), cancellation); }
-                    });
-                    computeFlow(last - 1);
-                    classicalPending.get();
-                } else {
-                    if (classical) classical->advance(window[last % 3].data(), cancellation);
-                    computeFlow(last - 1);
-                }
-                if (amtPending.valid()) amtPending.get();
-                gProfile[4] += nowSeconds() - tCl;
-                if (last >= 2) synthesisePair(last - 2, last);
-            }
-        }
-        if (last == 0) {
-            writeWindowFrame(0);
-        } else {
-            synthesisePair(last - 1, last);
-            writeWindowFrame(last);
-        }
-
-        if (!decoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video decoding failed");
-        if (!encoder.closeAndWait(cancellation)) throw std::runtime_error("ffmpeg video encoding failed");
-        checkCancellation(cancellation);
-    if (std::getenv("FB_PROFILE")) std::fprintf(stderr, "profile: prepare %.2fs (input planes %.2fs) model %.2fs unpack %.2fs synthesis %.2fs classical %.2fs write+blend %.2fs amt %.2fs (fill %.2fs predict %.2fs accumulate %.2fs)\n", gProfile[0], gProfile[6], gProfile[1], gProfile[2], gProfile[3], gProfile[4], gProfile[5], gProfile[7], gProfile[8], gProfile[9], gProfile[10]);
-        std::error_code renameError;
-        std::filesystem::rename(temporaryOutput, output, renameError);
-        if (renameError) throw std::runtime_error("Could not save output video: " + renameError.message());
-        scorer.finish(result);
-        return result;
-    } catch (const CancelledOperation&) {
-        decoder.terminate();
-        encoder.terminate();
-        removeFile(temporaryOutput);
-        result.cancelled = true;
-        return result;
-    } catch (...) {
-        decoder.terminate();
-        encoder.terminate();
-        removeFile(temporaryOutput);
-        throw;
-    }
 }
 
 } // namespace
@@ -1582,17 +1037,6 @@ Result interpolate_video_file(const std::string& input, const std::string& outpu
         ReferenceScorer scorer;
         if (!opt.reference_path.empty()) {
             scorer.start(ffmpeg, ffprobe, opt.reference_path, width, height, uint64_t(opt.inserts) + 1, cancellation);
-        }
-        // The learned methods use the smallest layout that holds the video; larger videos use classical.
-        const bool blended = opt.method == Method::Hybrid || opt.method == Method::Ensemble;
-        const Layout* layout = chooseLayout(width, height);
-        if ((opt.method == Method::Learned || blended) && layout) {
-            const std::string directory = opt.model_dir.empty() ? std::string(FB_MODELS_DIR) : opt.model_dir;
-            if (MLModel* model = loadLearnedModel(*layout, opt.model_path, directory)) {
-                MLModel* amt = opt.method == Method::Ensemble ? loadAmtModel(*layout, opt.amt_model_path, directory) : nil;
-                return runLearned(*layout, model, input, actualOutput, width, height, fps, outputRate, estimatedFrames,
-                                  mp4Output, ffmpeg, opt, progress, cancellation, scorer, blended, amt);
-            }
         }
         result = {width, height, fps, fps * (opt.inserts + 1), 0, 0, false};
         checkCancellation(cancellation);
