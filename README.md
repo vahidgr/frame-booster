@@ -6,17 +6,17 @@ It is free and non-profit, and it is licensed for noncommercial use only (see [L
 
 ## Results
 
-The method is scored on the same clips: every other frame is removed, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR; higher is better). The table is the lossless classical baseline on the six-clip research set. The output is FFV1, so only the synthesis is scored, not the encoder.
+The method is scored on the same clips: every other frame is removed, the method restores the removed frames, and the restored frames are compared with the originals (RGB PSNR; higher is better). The table is the lossless result of the current classical method on the six-clip research set. The output is FFV1, so only the synthesis is scored, not the encoder.
 
 | Clip | Classical PSNR |
 |---|---|
-| 720p aerial overhead court | 41.75 dB |
-| 720p father and son | 35.56 dB |
-| 720p throw-in | 29.95 dB |
-| 1080p beach soccer | 25.01 dB |
-| 1440p Hofer (from 4K) | 30.98 dB |
-| 4K Hofer | 30.47 dB |
-| **Mean** | **32.29 dB** |
+| 720p aerial overhead court | 42.06 dB |
+| 720p father and son | 35.95 dB |
+| 720p throw-in | 30.44 dB |
+| 1080p beach soccer | 25.27 dB |
+| 1440p Hofer (from 4K) | 31.05 dB |
+| 4K Hofer | 30.55 dB |
+| **Mean** | **32.55 dB** |
 
 Earlier versions had learned and ensemble methods; their results are in benchmarks/REPORT.md (ML-era record).
 

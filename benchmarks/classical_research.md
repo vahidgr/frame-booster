@@ -299,6 +299,24 @@ kappa 0.5 was lower (32.275 at FB_TEMPORAL=0, measured before Step 4). It was no
 
 4K engine buffers: 1045 MB (gate 1500), unchanged.
 
-Football, FB_KAPPA=2, REPORT-ONLY: 1080p 31.72, 1440p 39.28, 4K 39.76, 720p 25.56; mean 34.08 vs 34.00 at Step 4. Every clip is up. Against the Step 0b floor (each clip minus 0.05 dB): 4K 39.76 vs 39.75 OK; 1440p 39.28 vs 39.31 (-0.03) OK.
+Football, FB_KAPPA=2, REPORT-ONLY: 1080p 31.72, 1440p 39.28, 4K 39.76, 720p 25.56; mean 34.08 vs 34.00 at Step 4. Every clip is up. Against the Step 0b floor (Step 0b football minus 0.05 dB: 1080p 31.09, 1440p 39.26, 4K 39.70, 720p 25.05): all four pass.
 
 Default changed to FB_KAPPA=2.
+
+### Summary: adopted and rejected steps
+
+- Adopted: Step 1 (posterior-mean synthesis), Step 4 (temporal hypothesis), Step 6 (kappa = 2).
+- Rejected: Step 2 (anchored bilateral), Step 3 (robust LK weights), Step 5 (per-side variance weights).
+
+Final-gate state (commit 2433905):
+
+| Check | Result |
+|---|---|
+| Six-clip mean | 32.553 dB (start 32.287, ensemble 32.858, remaining gap 0.305 dB) |
+| Per-clip target: classical no more than 0.1 dB below the ensemble | met on 3 of 6 clips (aerial, 1440p, 4K) |
+| Football floor (each clip vs Step 0b minus 0.05 dB) | passes on all four clips |
+| 4K engine buffers | 1045 MB (gate 1500) |
+| Per-clip time ratio vs Step 0b | 1.01 to 1.32 (gate 2.0) |
+| 5120×2880 smoke test | passes (19 frames) |
+
+Target not met: the mean is 0.305 dB below the ensemble. κ above 2 would be a new step with its own hypothesis.

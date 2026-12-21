@@ -37,9 +37,15 @@ For MP4 input, the SDK encodes audio as AAC and omits subtitles. Matroska input 
 
 ## Classical pipeline
 
-The only method. It builds a binomial [1 5 10 10 5 1] pyramid down to 32-pixel levels, searches 8×8 blocks at the coarsest level and refines them at each finer level, runs one per-pixel Lucas-Kanade step with symmetric gradients, then composes the flow at the source point twice. The two warps are fused with inverse-variance weights, `(1−t)/(s0+e)`, where `e` combines the forward-backward cycle error and a photometric term. It holds the nearer frame at scene cuts.
+The only method. It builds a binomial [1 5 10 10 5 1] pyramid down to 32-pixel levels, searches 8×8 blocks at the coarsest level and refines them at each finer level, and runs one per-pixel Lucas-Kanade step with symmetric gradients. The flow is composed at the source point twice. It holds the nearer frame at scene cuts.
 
-The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the binomial filter alone 25.41 dB, two-step composition 25.76 dB, the 32-pixel stop 26.63 dB with composition, inverse-variance fusion 27.04 dB, one Lucas-Kanade iteration 27.27 dB. Fusion constants and iteration counts beyond these are flat. The `FB_COMPOSE`, `FB_MINSIDE`, `FB_LKITERS`, `FB_PHOTO`, `FB_FUSION` and `FB_S0` variables override them for experiments.
+Each inserted frame is a posterior-mean synthesis over 12 motion candidates: the current prediction, the forward and backward flow vectors, four neighbours of each at ±4 px, and the zero vector. Each candidate is scored by a bilateral cost over a five-point cross of the two source frames, with each residual truncated at 3σ. The frame is the average of the candidates, weighted by exp(−cost / T). Here T = 2κσ², κ = 2, and σ is the noise scale. σ comes from the finest-level block search error, scaled to a Gaussian deviation, with a floor of one luma level. Within each candidate, the two source colours are fused with inverse-variance weights, `(1−t)/(s0+e)` and `t/(s0+e)`, where `e` combines the forward-backward cycle error and a photometric term.
+
+A 13th candidate, on by default, follows a constant-acceleration trajectory through the previous and current pairs. It is off for the first pair and after a scene-cut hold.
+
+The settings were chosen by a sweep on the 49-pair benchmark (RGB PSNR): the binomial filter alone 25.41 dB, two-step composition 25.76 dB, the 32-pixel stop 26.63 dB with composition, inverse-variance fusion 27.04 dB, one Lucas-Kanade iteration 27.27 dB. Fusion constants and iteration counts beyond these are flat. The `FB_COMPOSE`, `FB_MINSIDE`, `FB_LKITERS`, `FB_PHOTO`, `FB_FUSION` and `FB_S0` variables override them for experiments. The synthesis switches are `FB_SYNTH`, `FB_TEMPORAL` and `FB_KAPPA` (the temperature scale; 1 and 0.5 measured lower). Setting `FB_SYNTH=0` reproduces the earlier single-warp output, and `FB_TEMPORAL=0` reproduces the output before the 13th candidate was added.
+
+On the six-clip set the mean is 32.553 dB, against 32.287 dB at the start of the classical-only branch. The frozen ensemble reference is 32.858 dB.
 
 ## Accuracy
 
