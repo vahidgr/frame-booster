@@ -1,0 +1,37 @@
+{
+ "method": "ensemble",
+ "mean": 32.858,
+ "env": {},
+ "clips": [
+  {
+   "size": "720p",
+   "clip": "mixkit_720p_aerial_overhead_view_of_a_small_soccer_court_35934",
+   "psnr": 41.74
+  },
+  {
+   "size": "720p",
+   "clip": "mixkit_720p_father_and_son_enjoying_football_6237",
+   "psnr": 37.2
+  },
+  {
+   "size": "720p",
+   "clip": "mixkit_720p_throw_in_in_a_semi_professional_soccer_game_43498",
+   "psnr": 32.11
+  },
+  {
+   "size": "1080p",
+   "clip": "commons_1080p_File_2021_08_29_FIFA_Beach_Soccer_World_Cup_Match_31_Switzer",
+   "psnr": 25.68
+  },
+  {
+   "size": "1440p",
+   "clip": "commons_4k_File_2026_10_24_2160p60_Fu_ballmatch_1_FC_Hofer_Filmtage_vs__1440",
+   "psnr": 30.63
+  },
+  {
+   "size": "4k",
+   "clip": "commons_4k_File_2026_10_24_2160p60_Fu_ballmatch_1_FC_Hofer_Filmtage_vs_",
+   "psnr": 29.79
+  }
+ ]
+}

@@ -98,4 +98,34 @@ coordinator's re-measurement). Lossless, six-clip set, PSNR in dB.
 | 4K Hofer | 30.47 | 29.79 | -0.68 |
 | **Mean** | **32.287** | **32.858** | **+0.571** |
 
+### Step 0b baselines (commit de99aa1, lossless, single runs)
+
+Six-clip set (`classical_eval.py --set six`):
+
+| Clip | Size | Classical (dB) | Seconds | Ensemble (dB) | Classical minus ensemble (dB) |
+|---|---|---|---|---|---|
+| 720p aerial overhead court | 720p | 41.75 | 1.05 | 41.74 | +0.01 |
+| 720p father and son | 720p | 35.56 | 1.11 | 37.20 | -1.64 |
+| 720p throw-in | 720p | 29.95 | 0.86 | 32.11 | -2.16 |
+| 1080p beach soccer | 1080p | 25.01 | 1.78 | 25.68 | -0.67 |
+| 1440p Hofer (from 4K) | 1440p | 30.98 | 3.08 | 30.63 | +0.35 |
+| 4K Hofer | 4K | 30.47 | 6.14 | 29.79 | +0.68 |
+| **Mean** | | **32.287** | | **32.858** | **-0.571** |
+
+Football held-out (`classical_eval.py --set football`):
+
+| Clip | Size | Classical (dB) | Seconds |
+|---|---|---|---|
+| football_1080p_1920x1080_30fps | 1080p | 31.14 | 2.17 |
+| football_1440p_2560x1440_30fps | 1440p | 39.31 | 3.96 |
+| football_4k_3840x2160_30fps_upscaled | 4K | 39.75 | 7.75 |
+| football_720p_1280x720_24fps | 720p | 25.10 | 1.00 |
+| **Mean** | | **33.825** | |
+
+Held-out: never used to choose a setting; final-gate floor = each clip − 0.05 dB.
+
+Engine buffers (FB_PROFILE=1, MB = 1e6 bytes): 720p 109, 1440p 435, 4K 979 (gate: 4K < 1500).
+
+Time budget per clip for every later step: 2.0 × the Seconds column above.
+
 Later step results go under this heading.
