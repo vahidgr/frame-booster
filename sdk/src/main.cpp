@@ -9,10 +9,7 @@ int main(int argc,char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     framebooster::Options options;
     for(auto it=args.begin(); it!=args.end();) {
-        if(*it=="--classical") { options.method=framebooster::Method::Classical; it=args.erase(it); }
-        else if(*it=="--learned") { options.method=framebooster::Method::Learned; it=args.erase(it); }
-        else if(*it=="--hybrid") { options.method=framebooster::Method::Hybrid; it=args.erase(it); }
-        else if(*it=="--ensemble") { options.method=framebooster::Method::Ensemble; it=args.erase(it); }
+        if(*it=="--classical") { it=args.erase(it); }
         else if(*it=="--lossless") { options.lossless=true; it=args.erase(it); }
         else if(*it=="--encoder-params") {
             auto value=std::next(it);
@@ -28,31 +25,20 @@ int main(int argc,char** argv) {
             else options.quality=*value;
             it=args.erase(it, std::next(value));
         }
-        else if(*it=="--amt") {
-            auto value=std::next(it);
-            if(value==args.end()) { std::cerr<<"frame-booster: --amt needs a path\n"; return 2; }
-            options.amt_model_path=*value;
-            it=args.erase(it, std::next(value));
-        }
-        else if(*it=="--model") {
-            auto value=std::next(it);
-            if(value==args.end()) { std::cerr<<"frame-booster: --model needs a path\n"; return 2; }
-            options.model_path=*value;
-            it=args.erase(it, std::next(value));
-        }
         else if(*it=="--reference") {
             auto value=std::next(it);
             if(value==args.end()) { std::cerr<<"frame-booster: --reference needs a file\n"; return 2; }
             options.reference_path=*value;
             it=args.erase(it, std::next(value));
         }
+        else if(it->rfind("--", 0)==0) { std::cerr<<"frame-booster: unknown option "<<*it<<"\n"; return 2; }
         else ++it;
     }
-    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--ensemble|--hybrid|--learned|--classical] [--lossless] [--model PATH] [--amt PATH] [--reference REF.mkv|REF.mp4] INPUT OUTPUT.mkv|OUTPUT.mp4 [INSERTS]\n"; return 2; }
+    if(args.size()<2 || args.size()>3) { std::cerr<<"Usage: frame-booster-cli [--lossless] [--encoder NAME] [--preset NAME] [--crf N] [--encoder-params P] [--reference REF] INPUT OUTPUT [INSERTS]\n"; return 2; }
     try {
         if(args.size()==3) options.inserts=std::stoul(args[2]);
         auto r=framebooster::interpolate_video(args[0],args[1],options);
-        std::cout<<r.width<<"x"<<r.height<<", "<<r.input_fps<<" -> "<<r.output_fps<<" fps; "<<r.input_frames<<" -> "<<r.output_frames<<" frames ("<<(options.method==framebooster::Method::Ensemble?(r.amt?"ensemble":"hybrid"):options.method==framebooster::Method::Hybrid?"hybrid":(r.learned?"learned":"classical"))<<")\n";
+        std::cout<<r.width<<"x"<<r.height<<", "<<r.input_fps<<" -> "<<r.output_fps<<" fps; "<<r.input_frames<<" -> "<<r.output_frames<<" frames (classical)\n";
         if(r.has_psnr) {
             std::cout<<std::fixed<<std::setprecision(2)
                      <<"PSNR (interpolated frames vs reference): "<<r.psnr_mean_interpolated<<" dB, min "<<r.psnr_min_interpolated

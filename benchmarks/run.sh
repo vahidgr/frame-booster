@@ -1,5 +1,5 @@
 #!/bin/sh
-# Benchmark every clip in benchmarks/footage with every method.
+# Benchmark every clip in benchmarks/footage with the classical method.
 #
 # For each clip the even frames are kept as the input (half the frame rate) and the interpolated
 # frames are scored against the odd frames of the original clip (RGB PSNR, sdk/tools/eval_rgb.py).
@@ -35,7 +35,7 @@ for clip in "$@"; do
   # Input: even frames only, lossless, so the SDK sees exactly what the scorer expects.
   ffmpeg -v error -y -i "$clip" -vf "select=not(mod(n\,2))" -fps_mode passthrough \
     -c:v ffv1 -pix_fmt rgb24 "$half"
-  for method in classical learned hybrid ensemble; do
+  for method in classical; do
     out="$dir/out_$method.mkv"
     start=$(date +%s)
     "$CLI" "--$method" "$half" "$out" 1 > "$dir/log_$method.txt" 2>&1 || { echo "$name $method failed" >&2; continue; }

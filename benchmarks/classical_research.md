@@ -1,5 +1,9 @@
 # Classical method: research log
 
+> **ML-era record.** The measurements below were made before the `classical-only` branch (up to commit
+> `eae3ce4`), when the SDK also had the learned (RIFE), hybrid and ensemble (RIFE + classical + AMT-S) methods.
+> Those methods were removed; see `benchmarks/classical_theory.md`.
+
 Measured with `benchmarks/classical_eval.py`: the six-clip set (three 720p Mixkit clips, one 1080p, one 1440p
 derived from 4K, one 4K), lossless output (`--lossless`), RGB PSNR of the synthesised frames. Higher is better.
 Each experiment changes one thing against the same baseline.
@@ -78,3 +82,20 @@ the output is lossless, the SDK and the numpy version agree; the synthesis is no
 - Temporal prediction for the block search from the previous pair's flow (helps fast motion).
 - 4x4 block search at the finest level.
 - Occlusion-aware weights that use the forward-backward disagreement directly (not the warped error alone).
+
+## Classical-only work (branch classical-only)
+
+Frozen reference from the ML era (the ensemble column is the frozen ensemble result; the classical column is the
+coordinator's re-measurement). Lossless, six-clip set, PSNR in dB.
+
+| Clip | Classical | Ensemble | Ensemble minus classical |
+|---|---|---|---|
+| 720p aerial overhead court | 41.75 | 41.74 | -0.01 |
+| 720p father and son | 35.56 | 37.20 | +1.64 |
+| 720p throw-in | 29.95 | 32.11 | +2.16 |
+| 1080p beach soccer | 25.01 | 25.68 | +0.67 |
+| 1440p Hofer (from 4K) | 30.98 | 30.63 | -0.35 |
+| 4K Hofer | 30.47 | 29.79 | -0.68 |
+| **Mean** | **32.287** | **32.858** | **+0.571** |
+
+Later step results go under this heading.
