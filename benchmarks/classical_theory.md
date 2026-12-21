@@ -769,9 +769,12 @@ kernel void select_hypothesis(device const uchar4* a [[buffer(0)]], device const
     const float2 x = float2(gid);
     float2 posA, posB;
     composedSources(x, i, F, G, p, posA, posB);
-    float best = INFINITY; float2 v = posB - posA;
-    for (uint k = 0; k < kMaxHypotheses; ++k) {
-        float2 pA, pB;
+    // Initialised from hypothesis 0 (always enabled), not INFINITY: fast-math may assume no infinities.
+    float2 pA, pB;
+    hypothesis(0, x, i, posA, posB, F, G, unusedM, P, p, pA, pB);
+    float best = bilateralCost(la, lb, pA, pB, p.width, p.height, p.truncation2);
+    float2 v = pB - pA;
+    for (uint k = 1; k < kMaxHypotheses; ++k) {
         if (!hypothesis(k, x, i, posA, posB, F, G, unusedM, P, p, pA, pB)) continue;
         const float c = bilateralCost(la, lb, pA, pB, p.width, p.height, p.truncation2);
         if (c < best) { best = c; v = pB - pA; }
@@ -817,7 +820,18 @@ set.
 
 **Depends on:** Step 1 (hypothesis machinery and `select_hypothesis`'s use of it).
 
-### Step 3: Robust (IRLS, Lorentzian) weighting in both Lucas–Kanade solvers
+**Result: rejected.**
+- Six-clip mean 32.347, −0.048 dB against Step 1; the throw-in lost 0.13 dB.
+- The `FB_BLITERS=4` fallback scored 32.343.
+- The code was reverted to 0df9e60. `flowM_`, `select_hypothesis`, `bilateral_products` and `BilateralParams` do
+  not exist, and `useBilateral` stays 0.
+
+**Diagnosis.** Refining the single lowest-cost vector against the two-frame matching residual hurts where that
+residual is lowest on the wrong match, at occlusions and under motion blur. This is the known failure of
+bilateral motion estimation, which Choi et al. 2007 needed adaptive overlapped compensation to contain. Step 1
+gained by averaging hypotheses, not by sharpening vectors.
+
+### Step 3: Robust (IRLS, Lorentzian) weighting in the source-anchored Lucas–Kanade solver (revised after Step 2)
 
 **Hypothesis.** Least squares over a 9×9 window averages two motions at the boundaries of moving bodies. A
 redescending Lorentzian weight on the brightness residual lets the window follow its dominant motion, which
@@ -834,11 +848,19 @@ sharpens the flow at motion edges, where the error maps concentrate.
     until the analysis has run.
   - In `advance()`, after computing `noiseVar_` (Step 1), set `prevNoiseVar_ = noiseVar_` **after** the warps
     are submitted.
-- For `bilateral_products`, use `robustInvScale = robust ? 1.0f / (2.0f * noiseVar_) : 0.0f`.
+- `start()` leaves `prevNoiseVar_` at 16.0f for the first pair.
+- Analysis only. Step 2 was rejected, so there is no `bilateral_products` and no `BilateralParams`. Do not add
+  them.
 
 **Metal.** `lk_products` gains `constant float& robustInvScale [[buffer(8)]]`. After computing `e`, set
-`const float w = 1.0f / (1.0f + e * e * robustInvScale);` and multiply both stored products by `w`.
-`refineLevel` passes the value with `setBytes` at index 8.
+`const float w = 1.0f / (1.0f + e * e * robustInvScale);` and multiply both stored products by `w`:
+`products[i] = w * float4(...)` and `productsY[i] = w * g.y * e`. `refineLevel` passes the value with `setBytes`
+at index 8, for both directions and every level.
+
+**Acceptance.**
+- With `FB_ROBUST=0`, `robustInvScale = 0`, so `w = 1` exactly. The six-clip framemd5s must then be identical to
+  commit 0df9e60.
+- Measure `FB_ROBUST=1` against `0` under the common adoption rule.
 
 **Cost.** Negligible: one multiply-add per pixel per pass.
 
@@ -846,8 +868,7 @@ sharpens the flow at motion edges, where the error maps concentrate.
 
 **Falsified if:** the mean gain is < +0.02 dB.
 
-**Depends on:** Step 2 for the bilateral half. The analysis half is independent. Measure both halves together;
-one switch controls both.
+**Depends on:** Step 1 (for `noiseVar_`).
 
 ### Step 4: Constant-acceleration (quadratic) trajectory hypothesis from the previous pair
 
@@ -870,11 +891,17 @@ the same parameterisation inside a learned system, and only the closed-form kine
 
   This is safe: the next analysis overwrites `flowG_[0]` entirely, through `upsample_flow` and `blocks_to_flow`
   on all pixels.
-- `useTemporal = (temporal && hasPrevFlow_ && !hold) ? 1 : 0` in both `select_hypothesis` and
-  `synthesize_hypotheses`, with buffer 11 = `prevBackward_`.
+- Synthesis only (revised after Step 2 was rejected). There is no `select_hypothesis` and no `flowM_`.
+- Bind `prevBackward_` at buffer 11 of `synthesize_hypotheses`.
+- Buffer 10 stays the `flowF_[0]` placeholder, and `useBilateral` stays 0.
+- `useTemporal = (temporal && hasPrevFlow_ && !hold) ? 1 : 0`.
 - `start()` sets `hasPrevFlow_ = false`.
+- A hold pair sets `hasPrevFlow_ = false` through `hasPrevFlow_ = !hold` above, so the pair after a scene cut
+  never uses a flow from across the cut.
 
 **Metal.** Already in `hypothesis()` at k = 17. No other change.
+
+**Acceptance.** With `FB_TEMPORAL=0`, the six-clip framemd5s must be identical to the previous adopted commit.
 
 **Check in review:** at the first pair, and at the pair after a scene-cut hold, the hypothesis is disabled.
 
@@ -884,7 +911,7 @@ the same parameterisation inside a learned system, and only the closed-form kine
 
 **Falsified if:** the mean gain is < +0.02 dB.
 
-**Depends on:** Steps 1 and 2. It is a candidate in the selection, so it can also seed the bilateral LK.
+**Depends on:** Step 1.
 
 ### Step 5: First-order variance model for the two-sided fusion
 

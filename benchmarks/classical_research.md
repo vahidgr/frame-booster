@@ -167,3 +167,30 @@ Football held-out, **REPORT-ONLY** (never used to choose; mean 33.877 vs 33.825)
 Notes:
 - FB_FUSION is ignored under FB_SYNTH=1 until Step 5.
 - 1440p and 4K football lose 0.08-0.12 dB: watch in Steps 5-6.
+
+### Step 2: anchored bilateral refinement (FB_BILATERAL), rejected
+
+Hypothesis: refine the Step 1 best hypothesis by symmetric Lucas-Kanade on the output grid (anchored at x),
+plus 5 candidates from that field. Switch: `FB_BILATERAL` (default 0), `FB_BLITERS` (default 2).
+
+Six-clip lossless, FB_BILATERAL=1:
+
+| Clip | dB | vs Step 1 | Seconds | Time ratio vs Step 1 |
+|---|---|---|---|---|
+| 720p aerial overhead court | 42.04 | 0.00 | 1.49 | 1.17 |
+| 720p father and son | 35.77 | -0.01 | 1.49 | 1.14 |
+| 720p throw-in | 29.88 | -0.13 | 1.20 | 1.15 |
+| 1080p beach soccer | 24.88 | -0.14 | 2.88 | 1.33 |
+| 1440p Hofer (from 4K) | 31.01 | 0.00 | 4.47 | 1.30 |
+| 4K Hofer | 30.50 | -0.01 | 10.25 | 1.44 |
+| **Mean** | **32.347** | **-0.048** | | |
+
+Rejected: the mean gain is below +0.02 and the throw-in loses more than 0.10 dB.
+
+Fallback `FB_BLITERS=4` (run once): mean 32.343 (-0.052). Also rejected.
+
+Football, FB_BILATERAL=1, REPORT-ONLY: mean 33.778 vs Step 1 33.877 (-0.099).
+
+4K engine buffers: 1045 MB with FB_BILATERAL=1 against 979 MB at Step 1 (+66 MB, gate 1500).
+
+Code removed (not committed); kept in the notes of this log for the record only; the switch is not in the tree.
