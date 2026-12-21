@@ -79,7 +79,7 @@ constexpr double kSceneCutError = 40.0;
 // Posterior-mean synthesis (FB_SYNTH=1): half-size of the hypothesis offsets (half a block, as in OBMC).
 constexpr float kHypothesisRadius = 4.0f;
 // Posterior temperature scale kappa (env FB_KAPPA).
-constexpr float kTemperatureScale = 1.0f;
+constexpr float kTemperatureScale = 2.0f;
 // Truncation of the bilateral residual, in noise standard deviations.
 constexpr float kTruncationSigmas = 3.0f;
 // Lower bound of the noise standard deviation, in luma levels.

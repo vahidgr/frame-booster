@@ -252,3 +252,53 @@ Football, FB_TEMPORAL=1, REPORT-ONLY: mean 34.000 vs Step 1 33.877 (+0.123).
 | 4K | 39.67 | +0.04 |
 
 Cumulative football, against Step 0b: 4K about -0.08 and 1440p about -0.05, against the per-clip floor of -0.05; decided at the final gate.
+
+### Step 5: per-side variance weights (FB_FUSION=2), rejected
+
+Hypothesis: first-order variances from the forward-backward disagreement give BLUE per-side weights, which should beat the linear heuristic.
+
+Six-clip lossless, FB_FUSION=2 (default FB_FUSION=1 measured fresh at 32.478):
+
+| Clip | dB | vs Step 4 | Seconds | Time ratio vs Step 4 |
+|---|---|---|---|---|
+| 720p aerial overhead court | 41.92 | -0.13 | 1.33 | 0.99 |
+| 720p father and son | 35.81 | -0.10 | 1.24 | 0.97 |
+| 720p throw-in | 30.20 | -0.07 | 1.03 | 1.07 |
+| 1080p beach soccer | 25.05 | -0.03 | 2.33 | 1.10 |
+| 1440p Hofer (from 4K) | 31.02 | -0.01 | 3.33 | 1.07 |
+| 4K Hofer | 30.52 | -0.01 | 8.03 | 1.04 |
+| **Mean** | **32.420** | **-0.058** | | |
+
+Rejected: the mean is below +0.02 and the aerial clip loses more than 0.10 dB.
+
+Football, FB_FUSION=2, REPORT-ONLY: mean 33.917 vs Step 4 34.000.
+
+4K engine buffers: 1045 MB with FB_FUSION=2 (gate 1500), the same as the default.
+
+Spec deviation: the variance could not go into `flow_consistency`. Any edit to that kernel's body changed the FB_FUSION=1 output through fast-math codegen, so the variance was in its own kernel. Code removed (not committed).
+
+### Step 6: temperature kappa (FB_KAPPA), adopted at 2.0
+
+Hypothesis: kappa scales the posterior temperature, so it sets how sharply the synthesis commits to the minimum-cost hypothesis. The spec allowed 0.5 and 2 only.
+
+Six-clip lossless, default (FB_KAPPA=2):
+
+| Clip | dB | vs Step 4 | Seconds | Time ratio vs Step 4 |
+|---|---|---|---|---|
+| 720p aerial overhead court | 42.06 | +0.01 | 1.27 | 0.95 |
+| 720p father and son | 35.95 | +0.04 | 1.33 | 1.04 |
+| 720p throw-in | 30.44 | +0.17 | 1.02 | 0.99 |
+| 1080p beach soccer | 25.27 | +0.19 | 2.35 | 1.02 |
+| 1440p Hofer (from 4K) | 31.05 | +0.02 | 3.10 | 0.92 |
+| 4K Hofer | 30.55 | +0.02 | 7.73 | 1.00 |
+| **Mean** | **32.553** | **+0.075** | | |
+
+Adopted: the mean gain is above +0.02 and no clip loses. The largest time ratio is 1.04.
+
+kappa 0.5 was lower (32.275 at FB_TEMPORAL=0, measured before Step 4). It was not re-run, so only the kappa=2 result is the adopted comparison.
+
+4K engine buffers: 1045 MB (gate 1500), unchanged.
+
+Football, FB_KAPPA=2, REPORT-ONLY: 1080p 31.72, 1440p 39.28, 4K 39.76, 720p 25.56; mean 34.08 vs 34.00 at Step 4. Every clip is up. Against the Step 0b floor (each clip minus 0.05 dB): 4K 39.76 vs 39.75 OK; 1440p 39.28 vs 39.31 (-0.03) OK.
+
+Default changed to FB_KAPPA=2.
