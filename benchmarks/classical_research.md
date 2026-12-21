@@ -194,3 +194,28 @@ Football, FB_BILATERAL=1, REPORT-ONLY: mean 33.778 vs Step 1 33.877 (-0.099).
 4K engine buffers: 1045 MB with FB_BILATERAL=1 against 979 MB at Step 1 (+66 MB, gate 1500).
 
 Code removed (not committed); kept in the notes of this log for the record only; the switch is not in the tree.
+
+### Step 3: robust Lucas-Kanade weighting (FB_ROBUST), rejected
+
+Hypothesis: a Lorentzian (IRLS) weight on the LK brightness residual lets the 9x9 window follow its dominant motion at
+motion edges.
+
+Six-clip lossless, FB_ROBUST=1:
+
+| Clip | dB | vs Step 1 | Seconds | Time ratio vs Step 1 |
+|---|---|---|---|---|
+| 720p aerial overhead court | 42.09 | +0.05 | 1.38 | 1.09 |
+| 720p father and son | 35.79 | +0.01 | 1.28 | 0.98 |
+| 720p throw-in | 30.04 | +0.03 | 0.98 | 0.94 |
+| 1080p beach soccer | 25.00 | -0.02 | 2.21 | 1.02 |
+| 1440p Hofer (from 4K) | 30.99 | -0.02 | 3.16 | 0.92 |
+| 4K Hofer | 30.51 | 0.00 | 7.19 | 1.01 |
+| **Mean** | **32.403** | **+0.008** | | |
+
+Rejected: the mean gain is below +0.02.
+
+Football, FB_ROBUST=1, REPORT-ONLY: mean 33.828 vs Step 1 33.877 (-0.049).
+
+4K engine buffers: 979 MB with FB_ROBUST=1 (gate 1500).
+
+No fallback named for Step 3. Code removed (not committed).
