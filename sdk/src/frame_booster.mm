@@ -509,6 +509,7 @@ struct ClassicalTuning {
     int32_t searchRadius;
     unsigned synth;   // 0 = make_middle, 1 = synthesize_hypotheses (default)
     float kappa;      // posterior temperature scale, used when synth == 1
+    unsigned temporal;  // 1 = (default) constant-acceleration hypothesis from the previous pair (Step 4), used when synth == 1
 };
 
 class ClassicalEngine {
@@ -565,6 +566,7 @@ public:
         frameB_ = make(bytes_);
         errorForward_ = make(pixels_ * sizeof(float));
         errorBackward_ = make(pixels_ * sizeof(float));
+        prevBackward_ = make(pixels_ * sizeof(float) * 2);
         for (int slot = 0; slot < 2; ++slot) {
             for (unsigned k = 0; k < inserts; ++k) outputs_[slot].push_back(make(bytes_));
         }
@@ -594,6 +596,7 @@ public:
     void start(const uint8_t* rgba, const CancellationToken* cancellation) {
         std::memcpy([frameA_ contents], rgba, bytes_);
         submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodePyramid(enc, frameA_, lumaA_, gradA_); });
+        hasPrevFlow_ = false;
     }
 
     // Next frame. Afterwards output(pairs() - 1, k) holds the k-th inserted frame between
@@ -613,6 +616,10 @@ public:
         const size_t slot = pairs_ % 2;
         submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodeWarps(enc, slot, hold); });
         holds_[slot] = hold;
+        // The warps above are already encoded, so this pair's backward flow can move to prevBackward_. The next
+        // analysis overwrites flowG_[0] in full, and the next synthesis reads this flow through prevBackward_.
+        std::swap(flowG_[0], prevBackward_);
+        hasPrevFlow_ = !hold;
         std::swap(frameA_, frameB_);
         std::swap(lumaA_, lumaB_);
         std::swap(gradA_, gradB_);
@@ -804,10 +811,12 @@ private:
                     [enc setBytes:&warp length:sizeof(warp) atIndex:7];
                 });
             } else {
+                const bool useTemporal = tuning_.temporal != 0 && hasPrevFlow_ && !hold;
                 const HypothesisParams hypotheses{width_, height_, time, tuning_.compose, tuning_.s0,
                                                   1.0f / (2.0f * tuning_.kappa * noiseVar_),
                                                   kTruncationSigmas * kTruncationSigmas * noiseVar_,
-                                                  kHypothesisRadius, hold ? 1u : 0u, 0u, 0u, 1u, noiseVar_};
+                                                  kHypothesisRadius, hold ? 1u : 0u, 0u, useTemporal ? 1u : 0u, 1u,
+                                                  noiseVar_};
                 dispatch(enc, hypothesisPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
                     [enc setBuffer:frameA_ offset:0 atIndex:0];
                     [enc setBuffer:frameB_ offset:0 atIndex:1];
@@ -820,7 +829,7 @@ private:
                     [enc setBuffer:outputs_[slot][index] offset:0 atIndex:8];
                     [enc setBytes:&hypotheses length:sizeof(hypotheses) atIndex:9];
                     [enc setBuffer:flowF_[0] offset:0 atIndex:10];  // placeholder for flowM (Step 2)
-                    [enc setBuffer:flowF_[0] offset:0 atIndex:11];  // placeholder for prevBackward (Step 4)
+                    [enc setBuffer:prevBackward_ offset:0 atIndex:11];  // previous pair's backward flow (Step 4)
                 });
             }
         }
@@ -832,11 +841,12 @@ private:
         consistencyPipeline_, warpPipeline_, hypothesisPipeline_;
     uint32_t width_ = 0, height_ = 0;
     float noiseVar_ = 16.0f;   // squared noise scale of the current pair (Step 1)
+    bool hasPrevFlow_ = false; // prevBackward_ holds the flow of the previous pair, and that pair was not a cut (Step 4)
     unsigned inserts_ = 0;
     ClassicalTuning tuning_{};
     size_t bytes_ = 0, pixels_ = 0, coarse_ = 0, coarseBlocks_ = 0, pairs_ = 0;
     std::vector<PyramidLevel> levels_;
-    id<MTLBuffer> frameA_, frameB_, errorForward_, errorBackward_;
+    id<MTLBuffer> frameA_, frameB_, errorForward_, errorBackward_, prevBackward_;
     std::vector<id<MTLBuffer>> outputs_[2];
     bool holds_[2] = {false, false};
     std::vector<id<MTLBuffer>> lumaA_, lumaB_, gradA_, gradB_, flowF_, flowG_, products_, productsY_,
@@ -849,7 +859,7 @@ ClassicalTuning classicalTuning(const Options& opt) {
                            envValue("FB_FUSION", 1u), envValue("FB_LKITERS", kLkIterations),
                            envValue("FB_PHOTO", kPhotometricWeight), envValue("FB_S0", 4.0f),
                            envValue("FB_RADIUS", opt.search_radius), envValue("FB_SYNTH", 1u),
-                           envValue("FB_KAPPA", kTemperatureScale)};
+                           envValue("FB_KAPPA", kTemperatureScale), envValue("FB_TEMPORAL", 1u)};
 }
 
 // Output encoding arguments. Lossless mode writes FFV1 Matroska (exact frames, for measuring synthesis);

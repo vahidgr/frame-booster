@@ -219,3 +219,36 @@ Football, FB_ROBUST=1, REPORT-ONLY: mean 33.828 vs Step 1 33.877 (-0.049).
 4K engine buffers: 979 MB with FB_ROBUST=1 (gate 1500).
 
 No fallback named for Step 3. Code removed (not committed).
+
+### Step 4: constant-acceleration temporal hypothesis (FB_TEMPORAL), adopted
+
+Hypothesis: a quadratic trajectory through the previous and current pairs gives one extra synthesis hypothesis (k = 17)
+whose errors are largely independent of the current pair's estimation errors. It uses the previous pair's backward flow,
+kept in `prevBackward_`, and is disabled on the first pair and after a scene cut.
+
+Six-clip lossless, default (FB_TEMPORAL=1):
+
+| Clip | dB | vs Step 1 | Seconds | Time ratio vs Step 1 |
+|---|---|---|---|---|
+| 720p aerial overhead court | 42.05 | +0.01 | 1.33 | 1.05 |
+| 720p father and son | 35.91 | +0.13 | 1.30 | 0.99 |
+| 720p throw-in | 30.27 | +0.26 | 0.97 | 0.93 |
+| 1080p beach soccer | 25.08 | +0.06 | 2.31 | 1.07 |
+| 1440p Hofer (from 4K) | 31.03 | +0.02 | 3.38 | 0.98 |
+| 4K Hofer | 30.53 | +0.02 | 7.72 | 1.08 |
+| **Mean** | **32.478** | **+0.083** | | |
+
+Adopted: the mean gain is above +0.02, no clip loses, and the largest time ratio is 1.08. Default changed to FB_TEMPORAL=1.
+
+4K engine buffers: 1045 MB (gate 1500). `prevBackward_` is always allocated, so FB_TEMPORAL=0 also reports 1045 MB.
+
+Football, FB_TEMPORAL=1, REPORT-ONLY: mean 34.000 vs Step 1 33.877 (+0.123).
+
+| Clip | dB | vs Step 1 |
+|---|---|---|
+| 720p | 25.49 | +0.27 |
+| 1080p | 31.58 | +0.15 |
+| 1440p | 39.26 | +0.03 |
+| 4K | 39.67 | +0.04 |
+
+Cumulative football, against Step 0b: 4K about -0.08 and 1440p about -0.05, against the per-clip floor of -0.05; decided at the final gate.
