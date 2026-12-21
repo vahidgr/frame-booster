@@ -129,3 +129,41 @@ Engine buffers (FB_PROFILE=1, MB = 1e6 bytes): 720p 109, 1440p 435, 4K 979 (gate
 Time budget per clip for every later step: 2.0 × the Seconds column above.
 
 Later step results go under this heading.
+
+### Step 1: posterior-mean synthesis (FB_SYNTH), adopted
+
+Hypothesis: weighted average over 12 motion candidates (current prediction, forward and backward flow vectors,
+4+4 neighbours at ±4 px, zero vector), weight exp(-cost/temperature), temperature from the finest-level block
+error, kappa = 1. Switch: `FB_SYNTH` (default 1; 0 = make_middle), `FB_KAPPA` (default 1.0).
+
+Six-clip lossless, default (FB_SYNTH=1):
+
+| Clip | dB | Change vs Step 0b | Seconds | Time ratio |
+|---|---|---|---|---|
+| 720p aerial overhead court | 42.04 | +0.29 | 1.27 | 1.21 |
+| 720p father and son | 35.78 | +0.22 | 1.31 | 1.18 |
+| 720p throw-in | 30.01 | +0.06 | 1.04 | 1.21 |
+| 1080p beach soccer | 25.02 | +0.01 | 2.16 | 1.21 |
+| 1440p Hofer (from 4K) | 31.01 | +0.03 | 3.45 | 1.12 |
+| 4K Hofer | 30.51 | +0.04 | 7.13 | 1.16 |
+| **Mean** | **32.395** | **+0.108** | | max 1.21 |
+
+Worst clip +0.01 dB (no regression). Time ratio is against the Step 0b Seconds column. 4K engine buffers: 979 MB
+(gate 1500). Adopted under the Step 1 rule.
+
+Fallback `FB_KAPPA=0.5`: mean 32.275 (not adopted; kappa = 1 stays). Sanity check `FB_KAPPA=1e-6` on 720p father
+and son gives a finite 35.37 dB.
+
+Football held-out, **REPORT-ONLY** (never used to choose; mean 33.877 vs 33.825):
+
+| Clip | Step 0b (dB) | Step 1 (dB) | Change |
+|---|---|---|---|
+| football_1080p_1920x1080_30fps | 31.14 | 31.43 | +0.29 |
+| football_1440p_2560x1440_30fps | 39.31 | 39.23 | -0.08 |
+| football_4k_3840x2160_30fps_upscaled | 39.75 | 39.63 | -0.12 |
+| football_720p_1280x720_24fps | 25.10 | 25.22 | +0.12 |
+| **Mean** | **33.825** | **33.877** | **+0.052** |
+
+Notes:
+- FB_FUSION is ignored under FB_SYNTH=1 until Step 5.
+- 1440p and 4K football lose 0.08-0.12 dB: watch in Steps 5-6.

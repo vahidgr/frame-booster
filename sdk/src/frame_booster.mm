@@ -50,6 +50,10 @@ struct BlockFieldParams { uint32_t width, height, blocksX, blocksY, block; };
 struct MotionParams { uint32_t width, height, blocksX, blocksY, block; int32_t radius; float penalty; uint32_t hasPrediction; };
 struct BoxParams { uint32_t width, height; int32_t radius; uint32_t vertical; };
 struct WarpParams { uint32_t width, height; float t, tau; uint32_t hold, compose, fusion; float s0; };
+struct HypothesisParams { uint32_t width, height; float t; uint32_t compose; float s0; float invTemperature;
+                          float truncation2; float radius; uint32_t hold; uint32_t useBilateral; uint32_t useTemporal;
+                          uint32_t fusion; float noiseVar; };
+static_assert(sizeof(HypothesisParams) == 52, "HypothesisParams must match the Metal layout");
 struct CancelledOperation {};
 
 // Block size, in pixels, for the block search that seeds the dense flow at each level.
@@ -72,6 +76,14 @@ constexpr float kPhotometricWeight = 1.0f;
 // Mean block error above which a pair is treated as a scene cut, and its
 // intermediate frames repeat the nearer source frame instead of blending.
 constexpr double kSceneCutError = 40.0;
+// Posterior-mean synthesis (FB_SYNTH=1): half-size of the hypothesis offsets (half a block, as in OBMC).
+constexpr float kHypothesisRadius = 4.0f;
+// Posterior temperature scale kappa (env FB_KAPPA).
+constexpr float kTemperatureScale = 1.0f;
+// Truncation of the bilateral residual, in noise standard deviations.
+constexpr float kTruncationSigmas = 3.0f;
+// Lower bound of the noise standard deviation, in luma levels.
+constexpr float kMinNoiseSigma = 1.0f;
 
 std::recursive_mutex gpuWorkMutex;  // serialises GPU work across concurrent SDK calls
 
@@ -495,6 +507,8 @@ struct ClassicalTuning {
     unsigned lkIters;
     float photometric, s0;
     int32_t searchRadius;
+    unsigned synth;   // 0 = make_middle, 1 = synthesize_hypotheses (default)
+    float kappa;      // posterior temperature scale, used when synth == 1
 };
 
 class ClassicalEngine {
@@ -527,6 +541,7 @@ public:
         solvePipeline_ = pipeline(@"lk_solve");
         consistencyPipeline_ = pipeline(@"flow_consistency");
         warpPipeline_ = pipeline(@"make_middle");
+        hypothesisPipeline_ = pipeline(@"synthesize_hypotheses");
 
         // Coarse-to-fine pyramid: levels halve until the shorter side would drop below minSide.
         const uint32_t shortSide = std::min(width, height);
@@ -586,6 +601,12 @@ public:
     void advance(const uint8_t* rgba, const CancellationToken* cancellation) {
         std::memcpy([frameB_ contents], rgba, bytes_);
         submit(cancellation, [&](id<MTLComputeCommandEncoder> enc) { encodeAnalysis(enc); });
+        // Noise scale for the posterior: the mean absolute luma difference at the finest block search, scaled to a
+        // Gaussian standard deviation (E|d| = sigma * sqrt(2/pi)).
+        const size_t fineBlocks = size_t(levels_[0].blocksX) * levels_[0].blocksY;
+        const double mad = 0.5 * (meanMotionError(blockForward_[0], fineBlocks) + meanMotionError(blockBackward_[0], fineBlocks));
+        const double sigma = std::max(double(kMinNoiseSigma), mad * std::sqrt(M_PI / 2.0));
+        noiseVar_ = float(sigma * sigma);
         const double matchError = 0.5 * (meanMotionError(blockForward_[coarse_], coarseBlocks_) +
                                          meanMotionError(blockBackward_[coarse_], coarseBlocks_));
         const bool hold = matchError > kSceneCutError;
@@ -769,26 +790,48 @@ private:
     void encodeWarps(id<MTLComputeCommandEncoder> enc, size_t slot, bool hold) {
         for (unsigned index = 0; index < inserts_; ++index) {
             const float time = float(index + 1) / float(inserts_ + 1);
-            const WarpParams warp{width_, height_, time, kConsistencyScale, hold ? 1u : 0u,
-                                  tuning_.compose, tuning_.fusion, tuning_.s0};
-            dispatch(enc, warpPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
-                [enc setBuffer:frameA_ offset:0 atIndex:0];
-                [enc setBuffer:frameB_ offset:0 atIndex:1];
-                [enc setBuffer:flowF_[0] offset:0 atIndex:2];
-                [enc setBuffer:flowG_[0] offset:0 atIndex:3];
-                [enc setBuffer:errorForward_ offset:0 atIndex:4];
-                [enc setBuffer:errorBackward_ offset:0 atIndex:5];
-                [enc setBuffer:outputs_[slot][index] offset:0 atIndex:6];
-                [enc setBytes:&warp length:sizeof(warp) atIndex:7];
-            });
+            if (tuning_.synth == 0) {
+                const WarpParams warp{width_, height_, time, kConsistencyScale, hold ? 1u : 0u,
+                                      tuning_.compose, tuning_.fusion, tuning_.s0};
+                dispatch(enc, warpPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
+                    [enc setBuffer:frameA_ offset:0 atIndex:0];
+                    [enc setBuffer:frameB_ offset:0 atIndex:1];
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:2];
+                    [enc setBuffer:flowG_[0] offset:0 atIndex:3];
+                    [enc setBuffer:errorForward_ offset:0 atIndex:4];
+                    [enc setBuffer:errorBackward_ offset:0 atIndex:5];
+                    [enc setBuffer:outputs_[slot][index] offset:0 atIndex:6];
+                    [enc setBytes:&warp length:sizeof(warp) atIndex:7];
+                });
+            } else {
+                const HypothesisParams hypotheses{width_, height_, time, tuning_.compose, tuning_.s0,
+                                                  1.0f / (2.0f * tuning_.kappa * noiseVar_),
+                                                  kTruncationSigmas * kTruncationSigmas * noiseVar_,
+                                                  kHypothesisRadius, hold ? 1u : 0u, 0u, 0u, 1u, noiseVar_};
+                dispatch(enc, hypothesisPipeline_, MTLSizeMake(width_, height_, 1), MTLSizeMake(16, 16, 1), [&] {
+                    [enc setBuffer:frameA_ offset:0 atIndex:0];
+                    [enc setBuffer:frameB_ offset:0 atIndex:1];
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:2];
+                    [enc setBuffer:flowG_[0] offset:0 atIndex:3];
+                    [enc setBuffer:errorForward_ offset:0 atIndex:4];
+                    [enc setBuffer:errorBackward_ offset:0 atIndex:5];
+                    [enc setBuffer:lumaA_[0] offset:0 atIndex:6];
+                    [enc setBuffer:lumaB_[0] offset:0 atIndex:7];
+                    [enc setBuffer:outputs_[slot][index] offset:0 atIndex:8];
+                    [enc setBytes:&hypotheses length:sizeof(hypotheses) atIndex:9];
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:10];  // placeholder for flowM (Step 2)
+                    [enc setBuffer:flowF_[0] offset:0 atIndex:11];  // placeholder for prevBackward (Step 4)
+                });
+            }
         }
     }
 
     id<MTLCommandQueue> queue_;
     id<MTLComputePipelineState> lumaPipeline_, downsamplePipeline_, gradientPipeline_, blockMotionPipeline_,
         blocksToFlowPipeline_, upsamplePipeline_, productsPipeline_, boxPipeline_, solvePipeline_,
-        consistencyPipeline_, warpPipeline_;
+        consistencyPipeline_, warpPipeline_, hypothesisPipeline_;
     uint32_t width_ = 0, height_ = 0;
+    float noiseVar_ = 16.0f;   // squared noise scale of the current pair (Step 1)
     unsigned inserts_ = 0;
     ClassicalTuning tuning_{};
     size_t bytes_ = 0, pixels_ = 0, coarse_ = 0, coarseBlocks_ = 0, pairs_ = 0;
@@ -805,7 +848,8 @@ ClassicalTuning classicalTuning(const Options& opt) {
     return ClassicalTuning{envValue("FB_MINSIDE", kMinPyramidSide), envValue("FB_COMPOSE", 2u),
                            envValue("FB_FUSION", 1u), envValue("FB_LKITERS", kLkIterations),
                            envValue("FB_PHOTO", kPhotometricWeight), envValue("FB_S0", 4.0f),
-                           envValue("FB_RADIUS", opt.search_radius)};
+                           envValue("FB_RADIUS", opt.search_radius), envValue("FB_SYNTH", 1u),
+                           envValue("FB_KAPPA", kTemperatureScale)};
 }
 
 // Output encoding arguments. Lossless mode writes FFV1 Matroska (exact frames, for measuring synthesis);
